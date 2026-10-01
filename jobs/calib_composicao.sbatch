@@ -1,0 +1,75 @@
+#!/bin/bash
+#SBATCH -J calib
+#SBATCH -c 8
+#SBATCH -t 12:00:00
+#SBATCH -o /home/pauli/autoresearch/logs/calib_%j.log
+# O braco de calibracao, e a curva ate K=16, tudo no mesmo pool.
+#
+# Por que: os bracos novos do job 305 correram sobre o pool reconstruido de 48854
+# linhas, e o doc do agente diz que eles nao sao comparaveis com a tabela
+# registada. Sem o offset medido, nenhum numero da curva nova vale como comparacao.
+# Este job mede a curva inteira no MESMO pool, para ela ser interna, e inclui o
+# K=16 para saber se o K=8, pior que a maquina unica, e' um degrau ou um pico.
+#
+# Bracos: K=1, 2, 4, 8 e 16, todos ao compute fixo de 7808 passos de worker, com
+# 4 workers e 16 syncs a tau=122, que e' a mesma receita do job 305.
+set -u
+D=/tmp/calib_composicao
+cd /home/pauli/autoresearch || exit 1
+export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 OMP_DYNAMIC=FALSE
+mkdir -p "$D/data" "$D/out"
+
+FREE=$(df -BG --output=avail /tmp | tail -1 | tr -dc '0-9')
+echo "disco: ${FREE}G livres (minimo 40)"
+[ "$FREE" -ge 40 ] || { echo "PREFLIGHT FALHOU: ${FREE}G e cada braco grava cerca de 64 GB"; exit 3; }
+
+# O pool e' o reconstruido, o mesmo que o job 305 usou, tiled ate 16 epocas para
+# que nenhum braco fique sem dados. O init d96 e' feito aqui se nao existir.
+SRC=/tmp/d360_sweep/data/rows_f0_tile8.npy
+HLD=/tmp/d360_sweep/data/rows_holdout.npy
+if [ ! -f "$SRC" ] || [ ! -f "$HLD" ]; then
+  echo "PREFLIGHT FALHOU: falta o pool reconstruido em /tmp/d360_sweep/data"
+  echo "para o refazer, ver scripts/pool_from_text.py e scripts/fetch_pg_pt.py"
+  exit 3
+fi
+if [ ! -f "$D/data/rows_f0_tile16.npy" ]; then
+  uv run --no-project --with numpy==2.5.2 python - "$SRC" "$D/data/rows_f0_tile16.npy" <<'PY'
+import sys, numpy as np
+a = np.load(sys.argv[1], mmap_mode="r")
+w = np.repeat(np.asarray(a), 2, axis=0)
+np.save(sys.argv[2], w)
+print("pool tiled:", w.shape, "de", a.shape, "->", w.shape[0] * (w.shape[1] - 1) / 1e6, "M tokens")
+PY
+fi
+cp -f "$HLD" "$D/data/rows_holdout.npy"
+if [ ! -f "$D/init_d96/arch.txt" ]; then
+  uv run scripts/make_init.py --out "$D/init_d96" --d 96 --heads 6 --kv 2 \
+    --layers 12 --vocab 8192 --ctx 1024 --seed 7 \
+    --template-file /tmp/size/init_d360/template.txt 2>&1 | tail -1
+fi
+
+BD="$D/bd/arch_d96_h6_kv2_l12_v8192_c1024"
+bin/job_env 96 6 2 12 8192 1024 "$BD" "pick:scripts/fedavg_rounds.py" || exit 2
+. "$BD/job_env.sh"
+echo "binario: $TRAIN_RUN  fonte: $SRC_HASH"
+echo "inicio $(date '+%F %H:%M:%S')"
+
+for K in 1 2 4 8 16; do
+  R=$((7808 / K))
+  [ "$R" -lt 1 ] && R=1
+  echo "=== braco K=$K, ${R} rodadas por worker, compute fixo 7808"
+  uv run scripts/fedavg_rounds.py \
+      --regime federated --k "$K" --tau 122 --rounds "$R" \
+      --init "$D/init_d96" --rows "$D/data/rows_f0_tile16.npy" \
+      --holdout "$D/data/rows_holdout.npy" \
+      --reset-moments --outer nesterov --outer-lr 0.7 \
+      --build-dir "$BD" --out "$D/out/k${K}" || echo "FALHOU o braco K=$K (rc=$?)"
+done
+
+echo "=== a curva, toda no mesmo pool, para o registo:"
+for K in 1 2 4 8 16; do
+  H=$(ls -d "$D"/out/k${K}/round*_common 2>/dev/null | tail -1)
+  [ -z "$H" ] && continue
+  printf "  K=%-3s %s\n" "$K" "$(grep -h 'bpb' "$H"/*.json 2>/dev/null | tail -1)"
+done
+echo "fim $(date '+%F %H:%M:%S')"
