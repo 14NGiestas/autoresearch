@@ -68,8 +68,22 @@ for NEC in "$D/data/rows_f0_tile16.npy" "$D/data/rows_holdout.npy" "$D/init_d96/
 done
 echo "preflight ok: pool, holdout e init presentes"
 
-BD="$D/bd/arch_d96_h6_kv2_l12_v8192_c1024"
+# O build_dir que o driver recebe e' a RAIZ, sem o tag. O pick procura em
+# <build_dir>/<tag>/*/app/. Se lhe passar o dir que ja' tem o tag, procura em
+# <dir>/<tag>/<tag>/ e nao acha o binario, e a mensagem que sai e' 'train_run nao
+# buildado', que aponta para o sitio errado. O job_env avisa disto nas linhas
+# 70-77 e eu li o aviso e fiz mal na mesma. build_arch recebe o dir COM o tag.
+TAG="arch_d96_h6_kv2_l12_v8192_c1024"
+BD="$D/bd/$TAG"          # para o build_arch
+BROOT="$D/bd"            # para o driver, que e' quem procura o binario
 bin/job_env 96 6 2 12 8192 1024 "$BD" "pick:scripts/fedavg_rounds.py" || exit 2
+# Verificacao de cortesia: o driver vai procurar aqui, e se nao achar o binario
+# agora, no topo do job, e' melhor do que o descobrir no primeiro braco.
+grep -q "^TRAIN_RUN=" "$BD/job_env.sh" || { echo "o job_env nao publicou caminho"; exit 3; }
+ls "$BD"/*/app/train_run >/dev/null 2>&1 || {
+  echo "PREFLIGHT FALHOU: o driver procura em $BROOT/$TAG/*/app/train_run e nao ha' nada"
+  echo "o build_arch recebeu $BD (com o tag) e o pick recebe $BROOT (sem o tag)"
+  exit 3; }
 . "$BD/job_env.sh"
 echo "binario: $TRAIN_RUN  fonte: $SRC_HASH"
 echo "inicio $(date '+%F %H:%M:%S')"
@@ -83,7 +97,7 @@ for K in 1 2 4 8 16; do
       --init "$D/init_d96" --rows "$D/data/rows_f0_tile16.npy" \
       --holdout "$D/data/rows_holdout.npy" \
       --reset-moments --outer nesterov --outer-lr 0.7 \
-      --build-dir "$BD" --out "$D/out/k${K}" || echo "FALHOU o braco K=$K (rc=$?)"
+      --build-dir "$BROOT" --out "$D/out/k${K}" || echo "FALHOU o braco K=$K (rc=$?)"
 done
 
 echo "=== a curva, toda no mesmo pool, para o registo:"
