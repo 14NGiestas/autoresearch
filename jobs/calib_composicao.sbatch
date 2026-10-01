@@ -33,13 +33,12 @@ if [ ! -f "$SRC" ] || [ ! -f "$HLD" ]; then
   exit 3
 fi
 if [ ! -f "$D/data/rows_f0_tile16.npy" ]; then
-  uv run --no-project --with numpy==2.5.2 python - "$SRC" "$D/data/rows_f0_tile16.npy" <<'PY'
-import sys, numpy as np
-a = np.load(sys.argv[1], mmap_mode="r")
-w = np.repeat(np.asarray(a), 2, axis=0)
-np.save(sys.argv[2], w)
-print("pool tiled:", w.shape, "de", a.shape, "->", w.shape[0] * (w.shape[1] - 1) / 1e6, "M tokens")
-PY
+  # Um SCRIPT, nao um comando uv: o `uv run --with numpy python` usa o Python do
+  # sistema, que aqui e' 3.10, e o numpy 2.5.2 exige 3.12. Com o cabecalho PEP 723 o
+  # uv traz o interpretador certo. A primeira versao deste bloco falhava por isso, e
+  # a falha aparecia como 'train_run nao buildado', que aponta para o sitio errado.
+  uv run scripts/tile_rows.py --in "$SRC" --out "$D/data/rows_f0_tile16.npy" \
+      --times 2 || { echo "PREFLIGHT FALHOU: nao consegui tilar o pool"; exit 3; }
 fi
 cp -f "$HLD" "$D/data/rows_holdout.npy"
 if [ ! -f "$D/init_d96/arch.txt" ]; then
@@ -63,6 +62,11 @@ if [ ! -f "$D/init_d96/arch.txt" ]; then
     --template-file "$TPL" 2>&1 | tail -2
   [ -f "$D/init_d96/arch.txt" ] || { echo "FALHOU o init d96"; exit 3; }
 fi
+
+for NEC in "$D/data/rows_f0_tile16.npy" "$D/data/rows_holdout.npy" "$D/init_d96/arch.txt"; do
+  [ -f "$NEC" ] || { echo "PREFLIGHT FALHOU: falta $NEC"; exit 3; }
+done
+echo "preflight ok: pool, holdout e init presentes"
 
 BD="$D/bd/arch_d96_h6_kv2_l12_v8192_c1024"
 bin/job_env 96 6 2 12 8192 1024 "$BD" "pick:scripts/fedavg_rounds.py" || exit 2
