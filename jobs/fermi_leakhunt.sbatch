@@ -9,6 +9,8 @@
 # imprimindo RSS a cada save, em dois modos (npy e st) para isolar o culpado.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 BIN=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
 BY=$HOME/.cache/autoresearch/tok_tables/token_bytes.txt
 rss() { awk '/VmRSS/{print $2/1024" MB"}' /proc/$1/status 2>/dev/null; }

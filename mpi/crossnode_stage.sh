@@ -56,15 +56,24 @@ nix copy --to "ssh://$REMOTE" $LIBS
 
 
 echo "### 3/5 rows + init/ + binario + probe + wrappers + hosts -> $REMOTE:$STAGE"
-tar -C "$(dirname "$INIT")" -cf - "$(basename "$INIT")" | \
-  $SSH "$REMOTE" "mkdir -p $STAGE && tar -C $STAGE -xf -"
+# init/ LOCAL (o rank 0 roda aqui) -- o job 133 morreu por causa disso: eu copiava
+# so' para o remoto e o rank local nao achava /tmp/ddp/init/transformer_wte_weight.npy
+mkdir -p "$STAGE/init"
+tar -C "$INIT" -cf - . | tar -C "$STAGE/init" -xf -
+# init/ REMOTO (rank 1)
+tar -C "$INIT" -cf - . | \
+  $SSH "$REMOTE" "mkdir -p $STAGE/init && tar -C $STAGE/init -xf -"
 tar -C "$STAGE" -cf - train_ddp allreduce_probe crossnode_sshwrap.sh crossnode_setup.sh token_bytes.txt rows.npy hosts | \
-  $SSH "$REMOTE" "mkdir -p $STAGE && tar -C $STAGE -xf - && chmod +x train_ddp allreduce_probe crossnode_sshwrap.sh"
+  $SSH "$REMOTE" "mkdir -p $STAGE && tar -C $STAGE -xf - && cd $STAGE && chmod +x train_ddp allreduce_probe crossnode_sshwrap.sh"
 
 echo "### 4/5 verificacao: binario e sonda RODAM no no remoto?"
 $SSH "$REMOTE" "cd $STAGE && ./train_ddp --help >/dev/null 2>&1 && echo '    REMOTO: train_ddp --help OK' || echo '    REMOTO: train_ddp FALHOU'"
 $SSH "$REMOTE" "cd $STAGE && ./allreduce_probe >/dev/null 2>&1; echo \"    REMOTO: probe sozinho exit=\$? (1 rank no halfbeast, esperado 0)\""
-$SSH "$REMOTE" "ls $STAGE | tr '\n' ' '; echo; ls $STAGE/init/*.npy | wc -l | sed 's/^/    init: /;s/$/ .npy/'"
+NINIT_LOC=$(ls "$STAGE/init"/*.npy 2>/dev/null | wc -l)
+NINIT=$($SSH "$REMOTE" "ls $STAGE/init/*.npy 2>/dev/null | wc -l")
+echo "    init local: $NINIT_LOC .npy | remoto: $NINIT .npy"
+[ "$NINIT_LOC" -ge 80 ] || { echo "ABORTA: init/ incompleto no LOCAL ($NINIT_LOC .npy, esperado ~90)"; exit 3; }
+[ "$NINIT" -ge 80 ] || { echo "ABORTA: init/ incompleto no REMOTO ($NINIT .npy, esperado ~90)"; exit 3; }
 
 echo "### 5/5 o proxy do hydra existe no remoto (mesmo caminho do local)?"
 PROXY=$(dirname "$(command -v mpirun)")/hydra_pmi_proxy

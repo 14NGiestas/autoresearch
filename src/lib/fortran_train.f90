@@ -31,6 +31,7 @@ module fortran_train_mod
   public :: apply_update
   public :: wp
   public :: train_phase_reset, train_phase_ms, train_phase_rate
+  public :: train_sub_ms, train_sub_name, NP_SUB
 
   ! Instrumento de tempo por fase do passo. Mesmo espirito do medidor de energia:
   ! acumula e o chamador escreve a trilha. Existe porque sem ele nao se sabe onde
@@ -43,6 +44,25 @@ module fortran_train_mod
   ! integer(c_int64_t) o gfortran nao escreve o valor e a contagem sai lixo,
   ! em silencio: o rate vem 1000 e os deltas vem de ordem 1e9.
   integer :: tp_t0 = 0, tp_t1 = 0
+
+  ! Sub-fases. O instrumento de tres fases diz ONDE o passo gasta o tempo, mas
+  ! nao diz POR QUE. As GEMMs do d360 somam cerca de 110 ms e o forward leva
+  ! 638, logo o resto esta' fora delas. Estas fases partem o forward e o
+  ! backward em regioes contiguas: cada regiao abre com tp_go e fecha com
+  ! tp_lap. A soma das sub-fases de um lado tem de dar o total daquele lado.
+  integer, parameter :: NP_SUB = 18
+  integer, parameter :: SF_EMBED = 1, SF_STORE_E = 2, SF_NORM_X = 3
+  integer, parameter :: SF_QKV = 4, SF_ROPE = 5, SF_ATTN = 6
+  integer, parameter :: SF_PROJ = 7, SF_MLP = 8, SF_HEAD = 9
+  integer, parameter :: SB_ZERO = 10, SB_HEAD = 11, SB_MLP = 12
+  integer, parameter :: SB_PROJ = 13, SB_ATTN = 14, SB_ROPE = 15
+  integer, parameter :: SB_QKV = 16, SB_TAIL = 17, SB_EMBED = 18
+  character(len=8), parameter :: sub_names(NP_SUB) = [ character(len=8) :: &
+      'embed', 'store_e', 'norm_x', 'qkv', 'rope', 'attn', 'proj', 'mlp', &
+      'head', 'b_zero', 'b_head', 'b_mlp', 'b_proj', 'b_attn', 'b_rope', &
+      'b_qkv', 'b_tail', 'b_embed' ]
+  real(wp) :: tsub(NP_SUB) = 0.0_wp
+  integer :: tp0 = 0, tp1 = 0
 
   type :: dims_t
     integer :: B, T, V, D, nh, nkv, hd, nl
@@ -218,6 +238,7 @@ contains
     integer :: qsz, ksz, psz, fcsz, p2sz
     real(wp) :: sc, mx, sm
 
+    call tp_go()
     BT = G%B * G%T; DD = G%D; d2 = G%hd / 2; hdd = G%nh * G%hd
     dff = 4 * DD
     qsz = hdd * DD; ksz = G%nkv * G%hd * DD; psz = DD * hdd
@@ -235,26 +256,38 @@ contains
     end if
 
     call wte_lookup(idx, M%wte, tmp%emd, G%B, G%T, DD)
+    call tp_lap(SF_EMBED)
+    call tp_go()
     call rmsnorm0(tmp%emd, tmp%xn, BT, DD, G%eps)
     !$omp parallel do simd
     do jj = 1, BT*DD
       tmp%emd(jj) = tmp%xn(jj)
     end do
+    call tp_lap(SF_NORM_X)
 
     do ll = 0, G%nl - 1
+      call tp_go()
       C%e(ll*BT*DD+1:(ll+1)*BT*DD) = tmp%emd
+      call tp_lap(SF_STORE_E)
+      call tp_go()
       call rmsnorm0(tmp%emd, tmp%xn, BT, DD, G%eps)
       C%xa(ll*BT*DD+1:(ll+1)*BT*DD) = tmp%xn
+      call tp_lap(SF_NORM_X)
+      call tp_go()
       call linear3d_sgemm(tmp%xn, M%q(ll*qsz+1:), tmp%qo, G%B, G%T, DD, hdd)
       call linear3d_sgemm(tmp%xn, M%k(ll*ksz+1:), tmp%ko, G%B, G%T, DD, G%nkv*G%hd)
       call linear3d_sgemm(tmp%xn, M%v(ll*ksz+1:), tmp%vo, G%B, G%T, DD, G%nkv*G%hd)
       C%q(ll*BT*hdd+1:(ll+1)*BT*hdd) = tmp%qo
       C%k(ll*BT*G%nkv*G%hd+1:(ll+1)*BT*G%nkv*G%hd) = tmp%ko
       C%v(ll*BT*G%nkv*G%hd+1:(ll+1)*BT*G%nkv*G%hd) = tmp%vo
+      call tp_lap(SF_QKV)
+      call tp_go()
       call rope_4d(tmp%qo, cos, sin, tmp%qrot, G%B, G%T, G%nh, G%hd)
       call rope_4d(tmp%ko, cos, sin, tmp%krot, G%B, G%T, G%nkv, G%hd)
       C%qr(ll*BT*hdd+1:(ll+1)*BT*hdd) = tmp%qrot
       C%kr(ll*BT*G%nkv*G%hd+1:(ll+1)*BT*G%nkv*G%hd) = tmp%krot
+      call tp_lap(SF_ROPE)
+      call tp_go()
       cp = 0.0_wp
       if (present(logit_cap)) cp = logit_cap
     relu_a = .false.
@@ -289,12 +322,16 @@ contains
             G%nh, G%nkv, G%hd, cp, relu_a, relu_l1=relu_l1)
       end if
       C%ao(ll*BT*DD+1:(ll+1)*BT*DD) = tmp%ao
+      call tp_lap(SF_ATTN)
+      call tp_go()
       call linear3d_sgemm(tmp%ao, M%p(ll*psz+1:), tmp%sub, G%B, G%T, DD, DD)
       !$omp parallel do simd
       do jj = 1, BT*DD
         tmp%emd(jj) = tmp%emd(jj) + tmp%sub(jj)
       end do
       C%e1(ll*BT*DD+1:(ll+1)*BT*DD) = tmp%emd
+      call tp_lap(SF_PROJ)
+      call tp_go()
       call rmsnorm0(tmp%emd, tmp%xn, BT, DD, G%eps)
       call linear3d_sgemm(tmp%xn, M%fc(ll*fcsz+1:), tmp%mlpF, G%B, G%T, DD, dff)
       C%f(ll*BT*dff+1:(ll+1)*BT*dff) = tmp%mlpF
@@ -304,8 +341,10 @@ contains
       do jj = 1, BT*DD
         tmp%emd(jj) = tmp%emd(jj) + tmp%sub(jj)
       end do
+      call tp_lap(SF_MLP)
     end do
 
+    call tp_go()
     C%ef = tmp%emd
     call rmsnorm0(tmp%emd, tmp%xn, BT, DD, G%eps)
     call linear3d_sgemm(tmp%xn, M%lm, tmp%lgt, G%B, G%T, DD, G%V)
@@ -324,6 +363,7 @@ contains
       end do
       nll = nll + ((mx + log(sm)) - tmp%lgt((it-1)*G%V+tg)) * sc
     end do
+    call tp_lap(SF_HEAD)
   end subroutine forward_save
 
   ! Full reverse pass over saved activations.
@@ -352,6 +392,7 @@ contains
     integer :: qsz, ksz, psz, fcsz, p2sz, kvd
     real(wp) :: sc, ssum
 
+    call tp_go()
     BT = G%B * G%T; DD = G%D; hdd = G%nh * G%hd
     dff = 4 * DD; kvd = G%nkv * G%hd
     qsz = hdd * DD; ksz = kvd * DD; psz = DD * hdd
@@ -361,8 +402,10 @@ contains
     GR%wte = 0.0_wp; GR%lm = 0.0_wp
     GR%q = 0.0_wp; GR%k = 0.0_wp; GR%v = 0.0_wp
     GR%p = 0.0_wp; GR%fc = 0.0_wp; GR%p2 = 0.0_wp
+    call tp_lap(SB_ZERO)
 
     ! ---- head: dlogits, dwlm, demd ----
+    call tp_go()
     call rmsnorm0(C%ef, tmp%xn, BT, DD, G%eps)
     call linear3d_sgemm(tmp%xn, M%lm, tmp%lgt2, G%B, G%T, DD, G%V)
     nll = 0.0_wp
@@ -385,11 +428,13 @@ contains
     end do
     call linear3d_bwd_sgemm(tmp%dlgt, tmp%xn, M%lm, tmp%dxn, GR%lm, G%B, G%T, DD, G%V)
     call rmsnorm0_bwd(tmp%dxn, C%ef, tmp%demd, BT, DD, G%eps)
+    call tp_lap(SB_HEAD)
 
     ! ---- blocks reversed ----
     ! demd = d(block output). MLP branch: dmo = demd, de1 = demd.
     ! Then attn branch: dao = de1 (with mlp path), de += de1 (residual).
     do ll = G%nl - 1, 0, -1
+      call tp_go()
       tmp%rbuf = C%f(ll*BT*dff+1:(ll+1)*BT*dff)
       call relu2(tmp%rbuf, BT*dff)   ! r = relu(f), x-input of proj2 bwd
       call linear3d_bwd_sgemm(tmp%demd, tmp%rbuf, M%p2(ll*p2sz+1:), tmp%dr, &
@@ -403,8 +448,12 @@ contains
       do jj = 1, BT*DD
         tmp%demd(jj) = tmp%demd(jj) + tmp%dx2(jj)   ! de1 = demd + mlp path
       end do
+      call tp_lap(SB_MLP)
+      call tp_go()
       call linear3d_bwd_sgemm(tmp%demd, C%ao(ll*BT*DD+1:), M%p(ll*psz+1:), tmp%dao, &
           GR%p(ll*psz+1:), G%B, G%T, DD, DD)
+      call tp_lap(SB_PROJ)
+      call tp_go()
       tmp%dk = 0.0_wp; tmp%dv = 0.0_wp
       cp = 0.0_wp
       if (present(logit_cap)) cp = logit_cap
@@ -446,14 +495,20 @@ contains
             C%v(ll*BT*kvd+1:), tmp%dq, tmp%dk, tmp%dv, &
             G%B, G%T, G%nh, G%nkv, G%hd, cp, relu_a, relu_l1=l1_a)
       end if
+      call tp_lap(SB_ATTN)
+      call tp_go()
       call rope_4d_bwd(tmp%dq, cos, sin, tmp%dqr, G%B, G%T, G%nh, G%hd)
       call rope_4d_bwd(tmp%dk, cos, sin, tmp%dkr, G%B, G%T, G%nkv, G%hd)
+      call tp_lap(SB_ROPE)
+      call tp_go()
       call linear3d_bwd_sgemm(tmp%dqr, C%xa(ll*BT*DD+1:), M%q(ll*qsz+1:), tmp%dx1, &
           GR%q(ll*qsz+1:), G%B, G%T, DD, hdd)
       call linear3d_bwd_sgemm(tmp%dkr, C%xa(ll*BT*DD+1:), M%k(ll*ksz+1:), tmp%dx2, &
           GR%k(ll*ksz+1:), G%B, G%T, DD, kvd)
       call linear3d_bwd_sgemm(tmp%dv, C%xa(ll*BT*DD+1:), M%v(ll*ksz+1:), tmp%dx3, &
           GR%v(ll*ksz+1:), G%B, G%T, DD, kvd)
+      call tp_lap(SB_QKV)
+      call tp_go()
       !$omp parallel do simd
       do jj = 1, BT*DD
         if (useqk .or. useqkph) then
@@ -467,12 +522,15 @@ contains
       do jj = 1, BT*DD
         tmp%demd(jj) = tmp%demd(jj) + tmp%dx1(jj)   ! de += attn path
       end do
+      call tp_lap(SB_TAIL)
     end do
 
     ! ---- embeddings: raw lookup recomputed, then norm + scatter ----
+    call tp_go()
     call wte_lookup(idx, M%wte, tmp%xraw, G%B, G%T, DD)
     call rmsnorm0_bwd(tmp%demd, tmp%xraw, tmp%dxn, BT, DD, G%eps)
     call wte_bwd(idx, tmp%dxn, GR%wte, G%B, G%T, DD)
+    call tp_lap(SB_EMBED)
   end subroutine compute_grads
 
   ! Allocate + zero AdamW states matching M's shapes.
@@ -659,7 +717,36 @@ contains
     tp_fwd = 0.0_wp
     tp_bwd = 0.0_wp
     tp_opt = 0.0_wp
+    tsub = 0.0_wp
   end subroutine train_phase_reset
+
+  ! Abre uma regiao medida. Fecha com tp_lap.
+  subroutine tp_go()
+    call system_clock(tp0)
+  end subroutine tp_go
+
+  ! Fecha a regiao aberta e soma o tempo dela na sub-fase i.
+  subroutine tp_lap(i)
+    integer, intent(in) :: i
+    call system_clock(tp1)
+    tsub(i) = tsub(i) + tp_el(tp0, tp1)
+    tp0 = tp1
+  end subroutine tp_lap
+
+  ! Sub-fases, em milissegundos por passo, na ordem dos parametros SF_*/SB_*.
+  subroutine train_sub_ms(v, n)
+    real(wp), intent(out) :: v(:)
+    integer, intent(out) :: n
+    n = max(tp_n, 1)
+    v = 1000.0_wp * tsub / real(n, wp)
+  end subroutine train_sub_ms
+
+  ! Nome curto da sub-fase i, para o chamador escrever a trilha sem repetir a lista.
+  subroutine train_sub_name(i, s)
+    integer, intent(in) :: i
+    character(len=*), intent(out) :: s
+    s = trim(sub_names(i))
+  end subroutine train_sub_name
 
   ! Media por passo, em milissegundos, das tres fases.
   subroutine train_phase_ms(fwd, bwd, opt, n)

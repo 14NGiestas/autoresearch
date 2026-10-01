@@ -16,6 +16,8 @@
 # halfbeast; aqui repetem-se para o contraste ser interno.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 BY=$HOME/.cache/autoresearch/tok_tables/token_bytes.txt
 D=/tmp/mix
 BD=/tmp/attnfn_bd/arch_d96_h6_kv2_l12_v8192_c1024

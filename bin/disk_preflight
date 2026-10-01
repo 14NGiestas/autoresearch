@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# bin/disk_preflight -- stop a job before it fills the disk with checkpoints.
+#
+# Uso: bin/disk_preflight [PATH]
+#
+# O modo de falha real: um run de 16 rodadas com 4 workers grava cerca de 64 GB.
+# Se o disco tem menos que isso, o run morre no meio e deixa um checkpoint
+# truncado. O checkpoint truncado e' pior que nenhum, porque parece valido.
+#
+# A regra: exige MIN_FREE_GB (default 40) livres no sistema de arquivos de PATH
+# (default /). Se nao houver espaco, imprime o numero e sai 3. Um job que falha
+# cedo nao escreve nada; um job que falha tarde escreve lixo.
+set -u
+P=${1:-/}
+MIN=${MIN_FREE_GB:-40}
+AVAIL_G=$(df -Pk "$P" 2>/dev/null | awk 'NR==2{print int($4/1048576)}')
+if [ -z "${AVAIL_G:-}" ]; then
+  echo "DISK: nao li o espaco livre de $P"
+  exit 3
+fi
+echo "DISK: $P tem ${AVAIL_G} GB livres (minimo ${MIN} GB)."
+if [ "$AVAIL_G" -lt "$MIN" ]; then
+  echo "DISK: espaco insuficiente em $P. Paro agora e nao escrevo checkpoint."
+  exit 3
+fi
+exit 0

@@ -8,6 +8,8 @@
 # gente separa anonimo (heap) de file-backed (mmap) e compara blas x naive.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 BIN=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
 BY=$HOME/.cache/autoresearch/tok_tables/token_bytes.txt
 probe() { awk -v t="$2" '/VmRSS|VmPeak/{printf "%s %s ", $1, $2} /RssAnon|RssFile|RssShmem/{printf "%s=%s%s ", $1, $2, $3} END{print "| t="t"s"}' /proc/$1/smaps_rollup 2>/dev/null || awk '/VmRSS|VmPeak/{printf "%s=%s ", $1,$2} END{print ""}' /proc/$1/status; }

@@ -62,3 +62,7 @@ safetensors-fortran/
 # (mpi/tests_ddp.sh). O fonte (mpi/fpm.toml, mpi/app/, mpi/tests_*.sh) e' versionado.
 mpi/build/
 mpi/scratch_*/
+
+# Agent Message Queue
+.agent-mail/
+.amqrc

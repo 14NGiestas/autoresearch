@@ -7,6 +7,8 @@
 # Comparavel direto vs f0 (mesmo init, LR, val). Prediz: H2 desce, fert sobe.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 BIN=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
 echo "dropout p=0.1 rows=8784 job=${SLURM_JOB_ID} host=$(hostname) $(date '+%F %H:%M:%S')"
 OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 OMP_DYNAMIC=FALSE "$BIN" \

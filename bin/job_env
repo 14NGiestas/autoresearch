@@ -88,7 +88,7 @@ esac
 for NEED in "$@"; do
   PAT="${NEED%%:*}"; F="${NEED##*:}"
   if [ ! -f "$F" ]; then echo "PREFLIGHT: $F nao existe"; exit 2; fi
-  if ! grep -q "$PAT" "$F"; then
+  if ! grep -qF -- "$PAT" "$F"; then
     echo "PREFLIGHT FALHOU: $F nao tem '$PAT'"
     echo "  A fonte desta maquina esta' velha. Rode o rsync de src/ e bin/."
     exit 2
@@ -118,6 +118,10 @@ mkdir -p "$BD"
   echo "SRC_HASH=$SRC_HASH"
   echo "TRAIN_RUN=$TR"
   echo "EVAL_BPB=$EV"
+  # Publica TODOS os apps do build, como APP_<nome>. O build_arch ja' publica
+  # cada app na linha "[build_arch] app <nome> <caminho>". Um job que precisa
+  # de repl ou de texture_scan le' APP_repl ou APP_texture_scan. Sem glob.
+  printf '%s\n' "$LOG" | sed -n 's/^\[build_arch\] app \([A-Za-z0-9_]*\) \(.*\)$/APP_\1=\2/p'
 } > "$BD/job_env.sh"
 echo "SRC_HASH $SRC_HASH"
 echo "BIN train_run $TR"

@@ -14,14 +14,26 @@
 # Assim o proxy "conecta em si mesmo" e o ssh leva a conexao para o launcher.
 # Nao encaminha ambiente nenhum: quem monta a linha de comando e' o hydra.
 set -u
+# log do que o hydra manda (diagnostico; foi assim que se descobriu que, dentro do
+# SLURM, o hydra escolhe o bootstrap `slurm` e chama o launcher com args de srun)
+{ echo "== $(date '+%T') argv:"; printf ' %s\n' "$@"; } >> /tmp/ddp/wrapper_argv.log 2>/dev/null || true
 args=("$@")
-port=""
+port=""; ip=""
 for ((i = 0; i < ${#args[@]}; i++)); do
   if [ "${args[$i]}" = "--control-port" ] && [ $((i + 1)) -lt ${#args[@]} ]; then
-    port="${args[$((i + 1))]##*:}"
+    spec="${args[$((i + 1))]}"
+    port="${spec##*:}"
+    ip="${spec%:*}"
+    [ -z "$ip" ] && ip=127.0.0.1
     args[$((i + 1))]="127.0.0.1:$port"
   fi
 done
+# o tunel entrega no IP onde o hydra REALMENTE escuta (o IP que ele mesmo
+# anunciou), e o proxy remoto fala com o proprio 127.0.0.1 -> ssh -> la'.
+if [ -z "$port" ]; then
+  # sem --control-port: nao e' o bootstrap ssh (provavelmente srun) -- nao inventa -R
+  { echo "  !! sem --control-port no argv (bootstrap errado?)"; } >> /tmp/ddp/wrapper_argv.log 2>/dev/null || true
+fi
 opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new)
-[ -n "$port" ] && opts+=(-o ExitOnForwardFailure=no -R "$port:127.0.0.1:$port")
+[ -n "$port" ] && opts+=(-o ExitOnForwardFailure=no -R "$port:$ip:$port")
 exec /usr/bin/ssh "${opts[@]}" "${args[@]}"

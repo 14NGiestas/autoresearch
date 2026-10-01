@@ -9,6 +9,8 @@
 #   tau=122, R=16 -> sync muito mais frequente (mesmo compute, mesmo wall-clock)
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 PY=.venv-numpy/bin/python3
 echo "fedavg job=${SLURM_JOB_ID} $(date '+%F %H:%M:%S')"
 $PY scripts/fedavg_rounds.py --k 4 --tau 488 --rounds 4 --out /tmp/fed/p488

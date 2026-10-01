@@ -1,0 +1,314 @@
+=== test_rmsnorm ===
+  max err =  0.000E+00
+  ok
+=== test_rmsnorm0 ===
+  max err =  0.000E+00
+  ok
+=== test_linear3d (y = x @ w.T) ===
+  max err =  0.000E+00
+  ok
+=== test_linear3dT (y = x @ w) ===
+  max err =  0.000E+00
+  ok
+=== test_wte_lookup ===
+  max err =  0.000E+00
+  ok
+=== test_rope_4d ===
+  max err =  0.000E+00
+  ok
+=== test_relu2 ===
+  max err =  0.000E+00
+  ok
+=== test_causal_attn ===
+  max err =  0.119E-06
+  ok
+=== test_causal_attn ===
+  (variante relu: relu(s)/T)
+  max err =  0.000E+00
+  ok
+=== test_causal_attn_gqa (H=4, K_H=2) ===
+  max err =  0.119E-06
+  ok
+=== test_causal_attn_doc (document mask) ===
+  max err (docstart all 1 vs causal) =  0.000E+00
+  ok
+  max err (doc 2 rows vs its own causal) =  0.000E+00
+  ok
+=== test_attn_bwd_doc (FD with boundary + equivalence) ===
+  worst |dL/dq - dq| =  0.128E-03
+  ok
+  worst |dL/dk - dk| =  0.279E-03
+  ok
+  worst |dL/dv - dv| =  0.133E-03
+  ok
+  max err (doc-no-boundary vs attn_bwd) =  0.000E+00
+  ok
+=== test_qkhop (FD fwd/bwd, sem V) ===
+  max err =  0.740E-04
+  ok
+=== test_qkhop_sgemm (equivale ao naive) ===
+  fwd err =  0.894E-07
+  dx err =  0.715E-06
+  dq err =  0.319E-07
+  dk err =  0.410E-07
+  max err =  0.715E-06
+  ok
+  sgemm-FD dq err =  0.173E-02
+  ok
+=== test_qkhop_ph (goldens numpy) ===
+  y err =  0.119E-06
+  ok
+  max err =  0.238E-06
+  ok
+=== test_attn_sgemm (BLAS attention vs causal_attn) ===
+  max err (GQA H=4 K_H=2) =  0.119E-06  T=6
+  ok
+  max err (no GQA sharing) =  0.119E-06
+  ok
+=== test_attn_sgemm (BLAS attention vs causal_attn) ===
+  (variante relu)
+  max err (GQA H=4 K_H=2) =  0.596E-07  T=6
+  ok
+  max err (no GQA sharing) =  0.298E-07
+  ok
+=== test_attn_bwd_sgemm (FD, GQA H=4 K_H=2, cap=  0.00) ===
+  worst |dL/dq - dq| =  0.780E-04
+  ok
+  worst |dL/dk - dk| =  0.502E-04
+  ok
+  worst |dL/dv - dv| =  0.317E-04
+  ok
+  |bwd blas - bwd naive| =  0.298E-07
+  ok
+=== test_attn_bwd_sgemm (FD, GQA H=4 K_H=2, cap=  2.00) ===
+  worst |dL/dq - dq| =  0.275E-03
+  ok
+  worst |dL/dk - dk| =  0.560E-03
+  ok
+  worst |dL/dv - dv| =  0.580E-04
+  ok
+  |bwd blas - bwd naive| =  0.522E-07
+  ok
+=== test_attn_bwd_sgemm (FD, GQA H=4 K_H=2, cap=  0.00) ===
+  worst |dL/dq - dq| =  0.645E-05
+  ok
+  worst |dL/dk - dk| =  0.734E-05
+  ok
+  worst |dL/dv - dv| =  0.343E-05
+  ok
+  |bwd blas - bwd naive| =  0.745E-08
+  ok
+=== test_attn_bwd_sgemm (FD, GQA H=4 K_H=2, cap=  0.00) ===
+  worst |dL/dq - dq| =  0.155E-04
+  ok
+  worst |dL/dk - dk| =  0.178E-04
+  ok
+  worst |dL/dv - dv| =  0.820E-05
+  ok
+  |bwd blas - bwd naive| =  0.104E+01
+  (cross-check saltado: os dois divergem >2e-3 em l1, e a FD nao resolve)
+=== test_corpus_golden (espaço do corpus, id a id) ===
+  ok
+  ok
+  ok
+  ok
+=== test_arch (fonte de verdade única + validação de forma) ===
+  ok
+  ok
+  ok
+FATAL: shape mismatch em wte
+  arquitetura espera 1769472 | arquivo tem 7680000
+  este binário foi compilado para outro tamanho de modelo;
+  use scripts/set_arch.sh (ou aponte para o checkpoint certo)
+  ok
+FATAL: shape mismatch em lm_head
+  arquitetura espera 1769472 | arquivo tem 786432
+  este binário foi compilado para outro tamanho de modelo;
+  use scripts/set_arch.sh (ou aponte para o checkpoint certo)
+  ok
+arch: d=216 heads=6 kv_heads=2 layers=12
+arch: vocab=8192 ctx=1024 bos=8188
+=== test_valid_mask (id válido no espaço byte-level) ===
+  ok
+  ok
+  ok
+=== test_gpt_forward (shape + finite) ===
+  range [-6.683E-04,  7.248E-02
+]
+  ok
+  ok
+=== test_recurrent_equiv (loops=1 vs gpt layer=1) ===
+  max err =  0.000E+00
+  ok
+=== test_recurrent_loops (1 vs 4 loops) ===
+  drift(4 vs 1) =  0.297E-01
+  ok
+  ok
+=== test_sample ===
+  ok
+  ok
+  ok
+  hits:   12  293   73   22
+  ok
+  ok
+=== test_kv_equiv (4 steps vs full forward) ===
+  max err =  0.149E-07  cache_len=4
+  ok
+  ok
+=== test_attn_chunk (chunks vs causal_attn / attn_step) ===
+  max err (2x3 chunks vs causal) =  0.000E+00
+  ok
+  max err (TB=1 vs attn_step) =  0.000E+00
+  ok
+=== test_kv_chunk_equiv (chunks vs steps vs forward) ===
+  ok
+  err steps= 0.149E-07 chunks= 0.149E-07 cache_len=6
+  ok
+  ok
+  ok
+=== test_accept_prefix (greedy spec commit rule) ===
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  passes=8 tokens=42 tokens/pass= 5.25
+  ok
+=== test_lookup_draft (prompt-lookup drafter) ===
+  ok
+  ok
+  ok
+  ok
+  ok
+=== test_linear_bwd (finite differences) ===
+  max err dx =  0.114E-03
+  ok
+  max err dw =  0.127E-03
+  ok
+=== test_rmsnorm_bwd (finite differences) ===
+  max err dx =  0.111E-03
+  ok
+=== test_wte_bwd (exact scatter) ===
+  max err =  0.000E+00
+  ok
+=== test_rope_bwd (finite differences) ===
+  max err dx =  0.110E-03
+  ok
+=== test_xent (finite differences) ===
+  ok
+  max err dlogits =  0.250E-04
+  ok
+  ok
+=== test_attn_bwd (FD, GQA, cap=  0.00 relu=F) ===
+  max err dq =  0.938E-04
+  ok
+  max err dk =  0.295E-03
+  ok
+  max err dv =  0.205E-03
+  ok
+=== test_attn_bwd (FD, GQA, cap=  2.00 relu=F) ===
+  max err dq =  0.457E-02
+  ok
+  max err dk =  0.589E-02
+  ok
+  max err dv =  0.106E-03
+  ok
+=== test_attn_bwd (FD, GQA, cap=  0.00 relu=T) ===
+  max err dq =  0.249E-04
+  ok
+  max err dk =  0.352E-04
+  ok
+  max err dv =  0.595E-04
+  ok
+=== test_attn_bwd (FD, GQA, cap=  0.00 relu=F) ===
+  max err dq =  0.482E-04
+  ok
+  max err dk =  0.988E-04
+  ok
+  max err dv =  0.573E-04
+  ok
+=== test_relu2_bwd (finite differences) ===
+  max err dx =  0.103E-04
+  ok
+=== test_adamw ===
+  max err first-step =  0.000E+00
+  ok
+  ok
+  ok
+  wd decay err =  0.119E-06
+  ok
+  loss  0.250E+01 ->  0.164E-08
+  ok
+=== test_muon_ns ===
+  max err =  0.113E-05
+  ok
+=== test_muon_opt (hybrid routing) ===
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  adam/muon nll:    2.09410   1.42542   2.09410   1.52066
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+=== test_muon_state_io ===
+  ok
+  ok
+  ok
+=== test_full_step (whole-model FD + overfit) ===
+  nll =   2.36924
+  ok
+  group wte 0.379E-03 @14 analytic/FD: -5.7997E-02 -5.7618E-02
+  group lm 0.343E-03 @16 analytic/FD: -9.1448E-02 -9.1791E-02
+  group q 0.251E-03 @15 analytic/FD:  1.4671E-04  3.9736E-04
+  group k 0.252E-03 @6 analytic/FD:  1.4561E-04  3.9736E-04
+  group v 0.594E-03 @1 analytic/FD: -2.1879E-03 -2.7815E-03
+  group proj 0.818E-03 @8 analytic/FD:  5.5860E-03  4.7684E-03
+  group fc 0.595E-03 @64 analytic/FD: -1.4900E-02 -1.4305E-02
+  group p2 0.638E-03 @30 analytic/FD:  9.6940E-03  1.0331E-02
+  max err all grads =  0.818E-03
+  ok
+  nll    2.36924 ->    1.78610
+  ok
+=== test_mkdir_p ===
+  ok
+  ok
+  ok
+  ok
+=== test_decode (penalties/blocking/top-p) ===
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+=== test_linear_blas (sgemm vs naive) ===
+  max err =  0.267E-04  ref scale =  0.564E+02
+  ok
+=== test_data_batch ===
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+  ok
+=== test_save_load ===
+weights: /tmp/rt_weights/transformer_*.npy (legacy layout)
+  ok
+  ok
+===0 failures ===

@@ -20,6 +20,8 @@
 # impressa por bin/build_arch em cada variante.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 export OMP_NUM_THREADS=8
 PY=.venv-numpy/bin/python3
 BY="$HOME/.cache/autoresearch/tok_tables/token_bytes.txt"
@@ -36,7 +38,7 @@ for V in "6 2" "3 1" "2 1"; do
   rm -rf "$OUT"
   $PY scripts/make_init.py --out "$OUT" --d 96 --heads "$H" --kv "$KV" --layers 12 \
       --vocab 8192 --ctx 1024 --seed 7 >/dev/null || { echo "  H=$H: init falhou"; continue; }
-  BD=/tmp/arch/build_h${H}
+  BD=/tmp/arch/build_h${H}_kv${KV}/arch_d96_h${H}_kv${KV}_l12_v8192_c1024
   rm -rf "$BD"
   bin/build_arch 96 "$H" "$KV" 12 8192 1024 "$BD" > "$BD.buildlog" 2>&1
   ID=$(grep -E '^  id [0-9a-f]{16}' "$BD.buildlog" | awk '{print $2}' | tail -1)

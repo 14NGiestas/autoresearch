@@ -14,6 +14,8 @@
 # Sem -p: usa a partição default (debug).
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 FS=(0 25 50 75 100)
 f=${FS[$SLURM_ARRAY_TASK_ID]}
 BIN=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)

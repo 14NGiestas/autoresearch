@@ -7,6 +7,8 @@
 # Compara direto vs f0 (Adam puro). Hibrido canonico: Muon nas 2D, Adam no resto.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 BIN=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
 echo "muon01 rows=f0 job=${SLURM_JOB_ID} host=$(hostname) $(date '+%F %H:%M:%S')"
 echo "bin=$BIN"

@@ -6,7 +6,12 @@
 # Barreira f0->f100: bpb em prosa ao longo da interpolacao (pais + 3 alphas).
 set -u
 cd /home/pauli/autoresearch
-BIN=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/eval_bpb | head -1)
+# The eval binary comes from bin/job_env, which builds the arch and publishes
+# the path. src/build holds the live tree of scheduled jobs; we do not build there.
+BD=/tmp/barrier_bd/arch_d96_h6_kv2_l12_v8192_c1024
+bin/job_env 96 6 2 12 8192 1024 "$BD" "--batch:src/app/eval_bpb.f90" || exit 2
+. "$BD/job_env.sh"
+BIN="$EVAL_BPB"
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 OMP_DYNAMIC=FALSE
 for A in 0.25 0.5 0.75; do
   T=$(echo $A | tr -d .); OUT=/tmp/w_barrier_$T

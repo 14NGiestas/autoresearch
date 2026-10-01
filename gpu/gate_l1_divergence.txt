@@ -1,0 +1,41 @@
+# Gate numbers for the L1 cross-check.
+
+Two independent gate builds print the same number for the L1 call.
+
+## A fresh build from the current source
+
+Command: cd src && fortran-fpm test --build-dir .../gpu/build_fpm_test
+Result: exit 0, two lines of "===0 failures ===". Full output: gpu/fpm_test.log
+The gate source is src/test/test_kernels.f90, and the L1 call is at line 1205.
+The linked attention module hash starts 7fece64cdcc55e9e. The reference run
+in gpu/attn_l1_ds_ref.log records the same hash.
+
+    === test_attn_bwd_sgemm (FD, GQA H=4 K_H=2, cap=  0.00) ===
+      worst |dL/dq - dq| =  0.155E-04
+      ok
+      worst |dL/dk - dk| =  0.178E-04
+      ok
+      worst |dL/dv - dv| =  0.820E-05
+      ok
+      |bwd blas - bwd naive| =  0.104E+01
+      (cross-check saltado: os dois divergem >2e-3 em l1, e a FD nao resolve)
+
+The three finite difference lines above belong to the sgemm path. They pass.
+The naive path passes its own finite difference too, in test_attn_bwd:
+
+    === test_attn_bwd (FD, GQA, cap=  0.00 relu=F) ===
+      max err dq =  0.482E-04
+      ok
+      max err dk =  0.988E-04
+      ok
+      max err dv =  0.573E-04
+      ok
+
+That block is the L1 call. It prints relu=F only because the print runs
+before the relu_l1 argument sets relu to true.
+
+## An older gate binary
+
+Command: src/build/gfortran_22BAD538E2B44D12/test/test_kernels
+Binary mtime: 2026-09-21 17:06:17. Full output: gpu/gate_test_kernels_full.txt
+That binary prints the same 0.104E+01 and skips the same cross-check.

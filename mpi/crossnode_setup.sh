@@ -38,12 +38,18 @@ crossnode_setup() {
     echo "  *** tunel ssh nao subiu (porta ocupada? ssh ok?) ***"; CN_TUNNEL_PID=""; return 1
   fi
   echo "  tunel ssh PID=$CN_TUNNEL_PID  faixa $CN_PORT_LO-$CN_PORT_HI (-L e -R)"
-  # ambiente MPI: forcado na faixa e no loopback, repassado com -envlist explicito
-  export MPIR_CVAR_CH3_INTERFACE_HOSTNAME=127.0.0.1
-  export MPIR_CVAR_CH3_PORT_RANGE="${CN_PORT_LO}:${CN_PORT_HI}"
-  export MPIR_CVAR_CH3_NETWORK_IFACE=lo
-  export MPIR_CVAR_NETWORK_IFACE=lo
-  export MPIR_CVAR_NEMESIS_TCP_NETWORK_IFACE=lo
-  echo "  MPI env: hostname=127.0.0.1 range=$CN_PORT_LO:$CN_PORT_HI iface=lo"
+  # CUIDADO (custou o job 132): o PROPRIO mpiexec.hydra le MPIR_CVAR_CH3_PORT_RANGE
+  # /MPIR_CVAR_*_IFACE no seu ambiente (strings do binario) e, com a faixa ocupada
+  # pelos tuneis, ele nao consegue criar a porta de PMI ("no port to bind"). Por
+  # isso os CVARs NAO sao exportados: vao SO' para os ranks, via -env do mpirun.
+  unset MPIR_CVAR_CH3_INTERFACE_HOSTNAME MPIR_CVAR_CH3_PORT_RANGE \
+        MPIR_CVAR_CH3_NETWORK_IFACE MPIR_CVAR_NETWORK_IFACE \
+        MPIR_CVAR_NEMESIS_TCP_NETWORK_IFACE
+  CN_ENVARGS="-env MPIR_CVAR_CH3_INTERFACE_HOSTNAME 127.0.0.1"
+  CN_ENVARGS="$CN_ENVARGS -env MPIR_CVAR_CH3_PORT_RANGE ${CN_PORT_LO}:${CN_PORT_HI}"
+  CN_ENVARGS="$CN_ENVARGS -env MPIR_CVAR_CH3_NETWORK_IFACE lo"
+  CN_ENVARGS="$CN_ENVARGS -env MPIR_CVAR_NEMESIS_TCP_NETWORK_IFACE lo"
+  echo "  ranks recebem (via -env): hostname=127.0.0.1 range=$CN_PORT_LO:$CN_PORT_HI iface=lo"
+  echo "  hydra fica SEM esses CVARs (senao ele nao acha porta p/ o PMI)"
 }
 trap crossnode_teardown EXIT

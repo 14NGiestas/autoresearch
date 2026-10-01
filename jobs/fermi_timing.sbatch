@@ -6,6 +6,8 @@
 # Throughput do d96 (3M) para dimensionar o grid de composicao.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 BIN=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
 echo "timing job=${SLURM_JOB_ID} host=$(hostname)"
 rm -rf /tmp/timing

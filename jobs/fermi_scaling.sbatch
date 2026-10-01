@@ -11,6 +11,8 @@
 # ja medido (2.26189) -- se nao bater, a premissa "LR constante" esta errada.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 BIN=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
 EV=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/eval_bpb | head -1)
 BY=$HOME/.cache/autoresearch/tok_tables/token_bytes.txt

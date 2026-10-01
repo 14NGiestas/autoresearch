@@ -17,9 +17,15 @@
 # carga". Lacuna declarada, corrigida aqui.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 BY="$HOME/.cache/autoresearch/tok_tables/token_bytes.txt"
-B=$(ls /tmp/rl4/bd/*/gfortran_*/app/train_run | tail -1)
-[ -n "$B" ] || { echo "sem binario"; exit 1; }
+# The binary comes from bin/job_env, which builds the arch and publishes the
+# path. A glob with tail -1 picks the newest file, not the arch that we need.
+BD=/tmp/rl4/bd/arch_d96_h6_kv2_l12_v8192_c1024
+bin/job_env 96 6 2 12 8192 1024 "$BD" "attn-fn:src/app/train_run.f90" || exit 2
+. "$BD/job_env.sh"
+B="$TRAIN_RUN"
 echo "relu3m2 job=${SLURM_JOB_ID} $(date '+%F %H:%M:%S')  (build OTIMIZADO)"
 for FN in softmax relu; do
   echo "--- braco $FN"

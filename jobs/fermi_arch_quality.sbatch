@@ -15,6 +15,8 @@
 # the KV width follows head_dim. Report that number with the result.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 export OMP_NUM_THREADS=8
 PY=.venv-numpy/bin/python3
 BY="$HOME/.cache/autoresearch/tok_tables/token_bytes.txt"
@@ -28,20 +30,18 @@ run_arm () {   # heads kv seed
   local H=$1 KV=$2 SEED=$3
   local TAG="h${H}_kv${KV}_s${SEED}"
   local OUT=/tmp/aq/$TAG
-  local BD=/tmp/aq/build_h${H}_kv${KV}
+  local BD=/tmp/aq/bd/arch_d96_h${H}_kv${KV}_l12_v8192_c1024
   local HD=$((96/H))
   local KVB=$((12 * 2 * KV * HD * 4))
   rm -rf "$OUT"
   $PY scripts/make_init.py --out "$OUT" --d 96 --heads "$H" --kv "$KV" --layers 12 \
       --vocab 8192 --ctx 1024 --seed "$SEED" >/dev/null || { echo "  $TAG: init falhou"; return; }
-  if [ ! -x "$(ls $BD/*/app/train_run 2>/dev/null | tail -1 || true)" ]; then
-    bin/build_arch 96 "$H" "$KV" 12 8192 1024 "$BD" > "$BD.log" 2>&1 || { echo "  $TAG: build falhou"; return; }
-  fi
-  bin/job_env --build-dir "$BD" "--rows:src/app/train_run.f90" >/dev/null || exit 2
+  # job_env builds the arch and publishes every app. No glob chooses a binary.
+  bin/job_env 96 "$H" "$KV" 12 8192 1024 "$BD" "--batch:src/app/train_run.f90" >/dev/null || exit 2
   . "$BD/job_env.sh"
   local BIN="$TRAIN_RUN"
   local EVB="$EVAL_BPB"
-  local RPL=$(ls $BD/*/app/repl | tail -1)
+  local RPL="$APP_repl"
   local T0=$(date +%s.%N)
   $BIN --weights "$OUT" --rows $ROWS --out "$OUT/run" --nsteps $STEPS --lr 6e-4 \
       --ntrain 11797 --start_row 0 --nval 1 --val_every 9999999 --trn_probe 1 \
@@ -56,7 +56,7 @@ run_arm () {   # heads kv seed
   if [ -n "$RPL" ]; then
     printf 'O que e a computacao?\n' | timeout 300 "$RPL" --tables ~/.cache/autoresearch/tok_tables \
         --weights "$CK" --n 200 --temp 0.8 --seed 11 --attn blas 2>/dev/null > "$OUT/sample.txt"
-    local TS=$(ls /tmp/aq/build_*/app/texture_scan 2>/dev/null | tail -1)   # o scan vive no build do proprio braco
+    local TS="$APP_texture_scan"
     [ -n "$TS" ] && TX=$("$TS" "$OUT/sample.txt" --json 2>/dev/null | $PY -c "import json,sys; print(json.load(sys.stdin)['texture']['palavra_plausivel'])" 2>/dev/null || echo n/d)
   fi
   printf "%-16s %-9s %-11s %-9s %-11s %-8s\n" "$TAG" "$HD" "$KVB" "$SP" "${B:-n/d}" "$TX"

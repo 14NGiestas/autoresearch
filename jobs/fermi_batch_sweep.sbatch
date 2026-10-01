@@ -16,9 +16,11 @@
 # a dependencia no submit (afterany dos outros jobs).
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-8}"   # = -c 8 do job: medicao reproduzivel
 PY=.venv-numpy/bin/python3
-BUILD=/tmp/bsweep_build
+BUILD=/tmp/bsweep_build/arch_d96_h6_kv2_l12_v8192_c1024
 D=96; H=6; KV=2; L=12; V=8192; C=1024
 
 echo "bsweep job=${SLURM_JOB_ID} $(date '+%F %H:%M:%S')  load=$(cut -d' ' -f1 /proc/loadavg)"

@@ -7,6 +7,8 @@
 # Sai o W de repouso (para descontar) e o J/Mtok do regime de treino real.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 EPY=.venv-numpy/bin/python3
 echo "ecal job=${SLURM_JOB_ID} host=$(hostname) $(date '+%F %H:%M:%S')"
 # repouso: espera o job comecar a contar e mede antes de qualquer carga

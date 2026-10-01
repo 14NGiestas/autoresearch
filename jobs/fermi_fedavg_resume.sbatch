@@ -8,6 +8,8 @@
 # wall-clock (run unico de 1952 passos sobre TODOS os dados).
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 PY=.venv-numpy/bin/python3
 echo "fedres job=${SLURM_JOB_ID} $(date '+%F %H:%M:%S')"
 # (1) rodada 4 do tau=488: copia o estado da rodada 3 como round0 do novo run

@@ -90,6 +90,14 @@ program train_run
   logical :: ttrace_ok
   real(real32) :: tp_f, tp_b, tp_o
   integer :: tp_nn
+  ! Sub-fases do passo: a lista de nomes vive no modulo, aqui so' se percorre.
+  real(wp) :: tsub(NP_SUB)
+  integer :: isub
+  character(len=8) :: sname
+  ! Sub-fases da atencao: mesma ideia, um nivel abaixo.
+  real(wp) :: asub(NAP)
+  integer :: isub2
+  character(len=8) :: aname
   real(sp) :: theta, ang
 
   lr = 0.0003_sp; t0 = 1; log_every = 1; save_every = 10; start_row = 0
@@ -119,11 +127,14 @@ program train_run
       '                mask. 0 (default) = off. Wide heads (head_dim >= 128)', &
       '                need a stabilizer; the field uses QK-Norm or this cap.', &
       '                The value is part of the run, not of the arch identity.', &
-      '  --attn naive  attention kernel: naive (default, the arithmetic every', &
-      '                recorded run used), blas (attn_sgemm/attn_bwd_sgemm) or qkhop:', &
-      '                ~13x faster at T=2048, agrees to ~1e-6, different', &
-      '                summation order). Applies to training AND to the val', &
-      '                probes so both sides use the same kernel.', &
+      '  --attn K      attention kernel: naive, blas, qkhop or qkhop-ph.', &
+      '                naive is the default and is the slow reference kernel.', &
+      '                blas calls attn_sgemm and attn_bwd_sgemm. No recorded', &
+      '                run used naive: every driver passes --attn blas. At d360', &
+      '                T=1024 blas makes the backward 34 times faster, and it', &
+      '                agrees with naive to about 1e-6 with a different', &
+      '                summation order. The choice covers the training steps', &
+      '                and the val probes, so both sides use one kernel.', &
       '  --anneal 1    cosine LR to zero over the run (local-SGD reconvergence', &
       '                before a merge). Default 0 = constant LR.', &
       '  --ckpt-format st|npy|both   st (default) writes ONE model.safetensors', &
@@ -338,12 +349,26 @@ program train_run
           ' bwd ', tp_b, ' opt ', tp_o, ' total ', tp_f + tp_b + tp_o, &
           ' rate ', train_phase_rate()
       flush (6)
+      ! A soma das sub-fases de um lado tem de dar o total daquele lado. Se nao
+      ! der, ha' regiao fora de um par tp_go/tp_lap.
+      call train_sub_ms(tsub, tp_nn)
+      do isub = 1, NP_SUB
+        call train_sub_name(isub, sname)
+        print '(A,A,F9.2)', '    sub ', trim(sname)//' ', tsub(isub)
+      end do
+      call attn_phase_ms(asub, tp_nn)
+      do isub2 = 1, NAP
+        call attn_phase_name(isub2, aname)
+        print '(A,A,F9.2)', '      atn ', trim(aname)//' ', asub(isub2)
+      end do
+      flush (6)
       if (ttrace_ok) then
         write (ttrace_u, '(I0,A,F0.3,A,F0.3,A,F0.3)') tstep, ',', tp_f, &
             ',', tp_b, ',', tp_o
         flush (ttrace_u)
       end if
       call train_phase_reset()
+      call attn_phase_reset()
       if (etrace_ok) then
         ! watts = potencia media DESDE A LINHA ANTERIOR (energy_watts mantem o
         ! proprio estado e nao toca no intervalo do checkpoint).

@@ -10,6 +10,8 @@
 # ABORTAR as ferramentas que ainda leem .npy sobre o checkpoint st.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 BIN=$(ls -t src/build/arch_d216_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
 EV=$(ls -t src/build/arch_d216_h6_kv2_l12_v8192_c1024/*/app/eval_bpb | head -1)
 echo "stsmoke job=${SLURM_JOB_ID} $(date '+%F %H:%M:%S')"

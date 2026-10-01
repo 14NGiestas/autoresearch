@@ -15,36 +15,32 @@
 !   6. energy_peek() reads the open interval WITHOUT consuming it (the mark after
 !      a peek still sees the whole span) -- that is what a progress trace needs.
 !
-! The fake sensor uses ENERGY_SENSOR (the module's override), set through libc
-! setenv (no child process, no temporary file outside the repo). Runs in <2 s.
+! Sensor control is an argument, never the environment: energy_init(sensor=...)
+! points at a fake counter, a missing path (forced degradation), or nothing
+! (auto-discovery). The ENERGY_SENSOR environment variable offers the same
+! override from the outside (CI/shell); the test never writes the environment.
+! Runs in <5 s.
 
 program test_energy
   use, intrinsic :: iso_fortran_env, only: int64, real64
-  use, intrinsic :: iso_c_binding, only: c_char, c_int, c_null_char
   use fortran_energy_mod
   implicit none
 
-  interface
-    function c_setenv(name, value, overwrite) bind(C, name="setenv") result(rc)
-      import :: c_char, c_int
-      character(kind=c_char), dimension(*) :: name
-      character(kind=c_char), dimension(*) :: value
-      integer(c_int), value :: overwrite
-      integer(c_int) :: rc
-    end function c_setenv
-
-    function c_unsetenv(name) bind(C, name="unsetenv") result(rc)
-      import :: c_char, c_int
-      character(kind=c_char), dimension(*) :: name
-      integer(c_int) :: rc
-    end function c_unsetenv
-  end interface
-
-  character(len=*), parameter :: DIR = 'build/energy_test'
+  ! Scratch files live directly in the system temp dir — no subdirectory, so no
+  ! mkdir, no shell, no platform branches, no C. Falls back to build/ (always
+  ! present under fpm, gitignored). Fixed length on purpose: no allocatable
+  ! descriptors cross procedure boundaries anywhere in this test.
+  ! Layout mirrors sysfs: the range file MUST be max_energy_range_uj next to
+  ! the counter (that is what the module reads), so only it is unprefixed.
+  character(len=512) :: FDIR, FCNT, FRNG, FREP, FNOPE
   integer :: fail_count = 0
   real(real64) :: s
 
-  call execute_command_line('mkdir -p '//DIR)
+  FDIR = temp_dir()
+  FCNT = trim(FDIR)//'/energy_fortran_energy_uj'
+  FRNG = trim(FDIR)//'/max_energy_range_uj'
+  FREP = trim(FDIR)//'/energy_fortran_report.txt'
+  FNOPE = trim(FDIR)//'/energy_fortran_does_not_exist'
 
   print '(A)', '== energy: fake sensor, no sensor and the real sensor =='
   call test_no_sensor()
@@ -71,23 +67,20 @@ contains
 
   ! ------------------------------------------- 5. peek() is not destructive
   ! A progress trace wants "how much so far" without closing the interval that the
-  ! next checkpoint will report. With the fake counter the arithmetic is exact: two
+  ! next mark will report. With the fake counter the arithmetic is exact: two
   ! 0.5 J deltas around a peek must both land in the interval the mark closes.
   subroutine test_peek_does_not_consume()
     type(energy_interval_t) :: pk, iv
-    character(len=:), allocatable :: cnt
     print '(A)', '-- 5. energy_peek(): read without consuming the interval'
-    cnt = DIR//'/energy_uj'
-    call write_counter(cnt, 0_int64)
-    call write_counter(DIR//'/max_energy_range_uj', 1000000000_int64)
-    call set_env('ENERGY_SENSOR', cnt)
-    call energy_init()
+    call write_counter(FCNT, 0_int64)
+    call write_counter(FRNG, 1000000000_int64)
+    call energy_init(sensor=FCNT)
     call check(energy_ready(), 'peek: fake counter is live')
-    call write_counter(cnt, 500000_int64)         ! +0.5 J
+    call write_counter(FCNT, 500000_int64)         ! +0.5 J
     call energy_peek(pk)
     call check(abs(pk%j - 0.5_real64) < 1.0e-9_real64, &
         'peek: J = 0.5 J of the open interval ('//trim(fmt(pk%j, 9))//')')
-    call write_counter(cnt, 1000000_int64)        ! +0.5 J more
+    call write_counter(FCNT, 1000000_int64)        ! +0.5 J more
     call energy_mark('peeked', iv=iv)
     call check(abs(iv%j - 1.0_real64) < 1.0e-9_real64, &
         'mark after peek sees BOTH deltas = 1.0 J ('//trim(fmt(iv%j, 9))//')')
@@ -95,7 +88,7 @@ contains
     call check(pk%j == 0.0_real64 .and. pk%cpu_s >= 0.0_real64, &
         'peek after mark: empty interval, cpu_s still measured')
     ! The record is self-describing: run-level context travels WITH the interval,
-    ! so a consumer (card, CSV, log) needs no second type and no manual copy.
+    ! so a consumer (results file, CSV, log) needs no second type and no manual copy.
     call check(iv%j_total >= iv%j .and. abs(iv%w_mean - iv%j/iv%wall_s) < 1.0e-9_real64, &
         'record: j_total >= j and w_mean = j/wall_s')
     call check(len_trim(iv%sensor) > 0 .and. len_trim(iv%scope) > 0 .and. &
@@ -103,41 +96,25 @@ contains
         'record: sensor/scope/kind present and self_measured=.true.')
     call check(trim(iv%kind) == trim(energy_kind_name()), &
         'record: kind matches energy_kind_name()')
-    call unset_env('ENERGY_SENSOR')
   end subroutine test_peek_does_not_consume
 
   ! ------------------------------------------------------------- utilities
-  subroutine set_env(name, value)
-    character(*), intent(in) :: name, value
-    character(len=1) :: n(64), v(512)
-    integer :: i, rc
-    n = c_null_char
-    v = c_null_char
-    do i = 1, min(len_trim(name), 63)
-      n(i) = name(i:i)
-    end do
-    do i = 1, min(len_trim(value), 511)
-      v(i) = value(i:i)
-    end do
-    rc = c_setenv(n, v, 1_c_int)
-  end subroutine set_env
-
-  subroutine unset_env(name)
-    character(*), intent(in) :: name
-    character(len=1) :: n(64)
-    integer :: i, rc
-    n = c_null_char
-    do i = 1, min(len_trim(name), 63)
-      n(i) = name(i:i)
-    end do
-    rc = c_unsetenv(n)
-  end subroutine unset_env
+  function temp_dir() result(p)
+    character(len=512) :: p
+    character(len=256) :: t
+    call get_environment_variable('TMPDIR', t)
+    if (len_trim(t) == 0) call get_environment_variable('TEMP', t)
+    if (len_trim(t) == 0) call get_environment_variable('TMP', t)
+    if (len_trim(t) == 0) t = 'build'
+    p = trim(t)
+  end function temp_dir
 
   subroutine write_counter(path, v)
     character(*), intent(in) :: path
     integer(int64), intent(in) :: v
     integer :: u, ios
-    open (newunit=u, file=path, status='replace', action='write', iostat=ios)
+    ! trim: fixed-length paths carry blanks and open() does not trim them.
+    open (newunit=u, file=trim(path), status='replace', action='write', iostat=ios)
     if (ios /= 0) then
       call check(.false., 'could not write the fake sensor '//path)
       return
@@ -163,8 +140,7 @@ contains
     real(real64) :: j0, j1, w, cpu0, cpu1
     character(len=:), allocatable :: js
     print '(A)', '-- 1. no sensor: neutral energy, CPU/IO keep working'
-    call set_env('ENERGY_SENSOR', '/nonexistent/energy_uj')
-    call energy_init()
+    call energy_init(sensor='/nonexistent/energy_uj')
     call check(.not. energy_ready(), 'no sensor: energy_ready() = .false.')
     call check(energy_kind_name() == 'none', 'no sensor: kind = none')
     j0 = energy_joules()
@@ -179,9 +155,12 @@ contains
     j1 = energy_joules()
     call check(j1 == 0.0_real64, 'no sensor: J stays 0.0 after the work')
     call check(cpu1 >= cpu0, 'no sensor: cpu_s is still measured')
+    ! /proc ticks are 10 ms: over a short wall span the quantized cpu_s can read
+    ! a tick above wall (e.g. 30 ms of ticks over 25 ms of wall), so the bound
+    ! carries a +10pp tolerance. It still catches insane values, which is the point.
     call check(energy_cpu_percent() >= 0.0_real64 .and. &
-               energy_cpu_percent() <= 100.0_real64*real(energy_threads(), real64), &
-        'no sensor: cpu_pct within [0, 100*nthreads]')
+               energy_cpu_percent() <= 100.0_real64*real(energy_threads(), real64) + 10.0_real64, &
+        'no sensor: cpu_pct within [0, 100*nthreads] (+tick tolerance)')
     call check(energy_cores_busy() >= 0.0_real64, 'no sensor: cores_busy >= 0')
     js = energy_report_json()
     call check(index(js, '"kind":"none"') > 0 .and. index(js, '"cpu_s"') > 0, &
@@ -191,8 +170,6 @@ contains
 
   ! ------------------------------------------- 2. fake counter (exact deltas)
   subroutine test_fake_counter()
-    character(len=*), parameter :: cnt = DIR//'/energy_uj'
-    character(len=*), parameter :: rng = DIR//'/max_energy_range_uj'
     integer(int64), parameter :: TICKS = 20_int64, DELTA = 500000_int64  ! 0.5 J
     integer(int64), parameter :: RANGE = 1000000000_int64               ! 1000 J
     integer(int64) :: raw, i
@@ -200,12 +177,11 @@ contains
     real(real64) :: w
     integer :: u, ios
     print '(A)', '-- 2. fake counter: exact J, monotone, with WRAP'
-    call write_counter(cnt, 1000_int64)
-    open (newunit=u, file=rng, status='replace', action='write', iostat=ios)
+    call write_counter(FCNT, 1000_int64)
+    open (newunit=u, file=trim(FRNG), status='replace', action='write', iostat=ios)
     write (u, '(I0)') RANGE
     close (u)
-    call set_env('ENERGY_SENSOR', cnt)
-    call energy_init()
+    call energy_init(sensor=FCNT)
     call check(energy_ready(), 'fake counter: ready')
     call check(energy_kind_name() == 'counter', 'fake counter: kind = counter')
     call check(index(energy_sensor(), 'energy_uj') > 0, 'fake counter: sensor = path')
@@ -214,7 +190,7 @@ contains
     raw = 1000_int64
     do i = 1, TICKS
       raw = raw + DELTA
-      call write_counter(cnt, raw)
+      call write_counter(FCNT, raw)
       j = energy_joules()
       jexp = real(i*DELTA, real64)*1.0e-6_real64
       call check(abs(j - jexp) < 1.0e-9_real64 .and. j >= jprev, &
@@ -223,18 +199,18 @@ contains
     end do
     ! WRAP: a physical roll over. The counter is near the end of its range, then
     ! restarts at 50 -> the delta is (50 - (RANGE-5)) + RANGE = 55 uJ.
-    call write_counter(cnt, RANGE - 5_int64)
+    call write_counter(FCNT, RANGE - 5_int64)
     jprev = energy_joules()
-    call write_counter(cnt, 50_int64)
+    call write_counter(FCNT, 50_int64)
     j = energy_joules()
     call check(j > jprev .and. abs((j - jprev) - 55.0e-6_real64) < 1.0e-9_real64, &
         'fake counter: WRAP added the range (delta='//trim(fmt(j - jprev, 9))//' J, expected 0.000000055)')
     ! A backwards jump LARGER than the range cannot be a wrap: it is a driver
     ! reset (or a counter whose width changed and whose range file is stale). A
     ! reset is not energy, so J stays FLAT -- never negative, never invented.
-    call write_counter(cnt, 2000000000_int64)      ! bogus: bigger than the range
+    call write_counter(FCNT, 2000000000_int64)      ! bogus: bigger than the range
     jprev = energy_joules()
-    call write_counter(cnt, 7_int64)
+    call write_counter(FCNT, 7_int64)
     j = energy_joules()
     call check(abs(j - jprev) < 1.0e-12_real64, &
         'fake counter: backwards jump > range does not move J (delta='// &
@@ -242,10 +218,8 @@ contains
     w = energy_watts()
     call check(w >= 0.0_real64, 'fake counter: watts >= 0')
     ! an unreadable override must not explode nor invent J
-    call write_counter(cnt, 0_int64)
-    call unset_env('ENERGY_SENSOR')
-    call set_env('ENERGY_SENSOR', DIR//'/does_not_exist')
-    call energy_init()
+    call write_counter(FCNT, 0_int64)
+    call energy_init(sensor=FNOPE)
     call check(.not. energy_ready() .and. energy_joules() == 0.0_real64, &
         'invalid override: neutral, no crash')
   end subroutine test_fake_counter
@@ -255,7 +229,6 @@ contains
     real(real64) :: j1, j2, j3, w
     integer :: n
     print '(A)', '-- 3. the machine s real sensor (when present)'
-    call unset_env('ENERGY_SENSOR')
     call energy_init()
     if (.not. energy_ready()) then
       print '(A)', '  skip  no sensor on this machine (powercap/hwmon)'
@@ -287,7 +260,6 @@ contains
     integer :: u, ios
     logical :: saw_a, saw_tot
     print '(A)', '-- 4. phases (marks) accumulate and the report comes out'
-    call unset_env('ENERGY_SENSOR')
     call energy_init()
     s = 0.0_real64
     call burn(1000000)
@@ -311,12 +283,12 @@ contains
                index(js, ':.') == 0 .and. index(js, '1.}') == 0, &
         'JSON: numbers are well formed (no leading dot, no trailing dot)')
     ! the key=value report prints one line per phase (scratch file)
-    open (newunit=u, file=DIR//'/report.txt', status='replace', action='write', iostat=ios)
+    open (newunit=u, file=trim(FREP), status='replace', action='write', iostat=ios)
     call energy_report(u)
     close (u)
     saw_a = .false.
     saw_tot = .false.
-    open (newunit=u, file=DIR//'/report.txt', status='old', action='read', iostat=ios)
+    open (newunit=u, file=trim(FREP), status='old', action='read', iostat=ios)
     do
       read (u, '(A)', iostat=ios) line
       if (ios /= 0) exit

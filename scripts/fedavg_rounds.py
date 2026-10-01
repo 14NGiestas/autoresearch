@@ -205,6 +205,18 @@ def main():
     ap.add_argument("--no-eval", action="store_true")
     a = ap.parse_args()
 
+    # Disk gate. A run of 16 rounds with 4 workers writes about 64 GB. Stop
+    # before the first write when the disk is too full. A truncated checkpoint
+    # looks valid and corrupts every later comparison.
+    min_free = float(os.environ.get("MIN_FREE_GB", "40"))
+    probe = os.path.abspath(a.out)
+    while not os.path.exists(probe):
+        probe = os.path.dirname(probe) or "/"
+    free_g = shutil.disk_usage(probe).free / 2 ** 30
+    print(f"disk: {probe} has {free_g:.1f} GB free (min {min_free:g} GB)", flush=True)
+    if free_g < min_free:
+        sys.exit(f"disk: only {free_g:.1f} GB free in {probe}; need {min_free:g} GB")
+
     global RESET_MOMENTS, CARRY_OUTER_STATE, CARRY_PER_WORKER
     RESET_MOMENTS = a.reset_moments
     CARRY_OUTER_STATE = a.carry_outer_state

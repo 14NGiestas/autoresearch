@@ -1,18 +1,18 @@
 ! lib/fortran_energy.f90 — energy, CPU time, IO and PHASE measurement in pure Fortran.
 !
-! WHY THIS EXISTS: energy used to be measured from the OUTSIDE (scripts/energy_run.py
-! plus energy/ledger.jsonl) and pasted into the card afterwards with a LINEAR
-! per-step apportionment (J_job x ckpt_steps/job_steps). Measuring INSIDE the
-! process makes each checkpoint's number exact by construction: the J spent
-! between the previous save and this one. The field energy.self_measured='1'
-! says the number came from here.
+! WHY THIS EXISTS: energy is usually measured from the OUTSIDE (a wrapper
+! script sampling a hardware counter around the whole job) with per-region
+! numbers attributed afterwards by apportionment. Measuring INSIDE the process
+! makes each region's number exact by construction: the J spent between the
+! previous mark and this one. The field energy.self_measured='1' says the
+! number came from here.
 !
 ! MINIMAL USE (5 lines):
 !     use fortran_energy_mod
 !     call energy_init()                       ! find a sensor (or stay neutral)
 !     call energy_mark('setup')                ! close the phase that just ended
 !     ... work ...
-!     call energy_mark('train', tokens=n)      ! J/wall/cpu/IO OF THAT phase
+!     call energy_mark('solve', tokens=n)      ! J/wall/cpu/IO OF THAT phase
 !     call energy_report()                     ! one key=value line per phase
 !
 ! WHAT IS MEASURED, AND FROM WHERE:
@@ -37,7 +37,7 @@
 !   threads   /proc/self/status ("Threads:") -> basis of cpu_pct
 !   IO        /proc/self/io (read_bytes, write_bytes) — IO volume per phase. The
 !             ENERGY of IO cannot be measured from inside the process; the volume
-!             helps interpret it (e.g. big checkpoint vs training step).
+!             helps interpret it (e.g. a big output dump vs a solver sweep).
 !
 ! ENUMERATING /sys WITHOUT A SHELL: pure Fortran has no glob, and calling /bin/sh
 ! would be worse (fork, quoting, and sysfs has ':' in names — the sh glob does not
@@ -48,15 +48,16 @@
 ! degrading to "no sensor", never crashing.
 !
 ! PHASES: energy_mark(label) closes the open interval and accumulates (J, wall,
-! cpu_s, IO) under `label`. The label names the phase that JUST happened, which is
-! how people use it: call energy_mark('checkpoint') right after saving. Repeated
-! calls with the same label ACCUMULATE (n counts how many).
+! cpu_s, IO) under `label`. The label names the phase that JUST happened:
+! call energy_mark('io') right after writing output. Repeated calls with the
+! same label ACCUMULATE (n counts how many).
 !
-! NOT thread-safe (counter/integrator/phase state): call it from the main thread.
-! The trainer calls it at saves and at logs, never inside an OpenMP region.
+! NOT thread-safe (counter/integrator/phase state): call it from one thread,
+! outside OpenMP regions.
 !
 ! These are the three things the module measures, in one call each:
-!   energy_joules()      J since init (or since the previous mark/interval call)
+!   energy_joules()      J since init (samples the sensor; call often on the
+!                        sampled-power path for a tighter trapezoid integral)
 !   energy_cpu_seconds() CPU seconds of the process (utime+stime)
 !   energy_mark(label)   closes a PHASE: J + wall + cpu + IO + tokens under a name
 !   energy_peek(iv)      the same delta WITHOUT closing the interval (trace)
@@ -88,8 +89,8 @@ module fortran_energy_mod
   ! phases: fixed vector (no allocation, no dependency); overflow goes to 'other'
   integer, parameter :: MAX_PHASES = 24, MAX_LABEL = 24
 
-  ! One measured interval: what a phase/save/checkpoint consumed since that mark.
-  ! It is ALSO the complete record a consumer needs -- log line, checkpoint card,
+  ! One measured interval: what a phase/region consumed since the last mark.
+  ! It is ALSO the complete record a consumer needs -- log line, results file,
   ! CSV row -- so nobody has to define a mirror struct or copy fields around: the
   ! run-level context (totals, sensor, scope, kind) comes filled by the API.
   type, public :: energy_interval_t
@@ -536,9 +537,13 @@ contains
 
   ! Find the sensor, zero accumulators and phases. Safe to call again.
   ! `ticks` = USER_HZ from /proc (default 100); ENERGY_TICKS also accepted.
+  ! `sensor` = explicit path (counter or power file): the inside control, like
+  ! mfi's mfi_force_gpu. Without it, ENERGY_SENSOR (the outside control, set by
+  ! the caller or the launcher) is honored; without either, auto-discovery runs.
   ! NEVER aborts: without a sensor J stays 0 and the rest (cpu/io/phases) holds.
-  subroutine energy_init(ticks)
+  subroutine energy_init(ticks, sensor)
     real(real64), intent(in), optional :: ticks
+    character(*), intent(in), optional :: sensor
     character(len=256) :: env, nm, hw
     character(len=512) :: p, cand
     character(len=512) :: names(64)
@@ -569,11 +574,13 @@ contains
     e_phases%wr_mb = 0.0_real64
     e_phases%tokens = 0.0_real64
 
-    ! (0) explicit override: ENERGY_SENSOR=<path>. It forces a sensor (or a test
-    ! file) and also switches measurement OFF by pointing at a missing path — an
-    ! explicit request does not fall back to automatic discovery.
+    ! (0) explicit override: the `sensor` argument first, ENERGY_SENSOR second.
+    ! It forces a sensor (or a test file) and also switches measurement OFF by
+    ! pointing at a missing path — an explicit request does not fall back to
+    ! automatic discovery.
     env = ''
-    call get_environment_variable('ENERGY_SENSOR', env)
+    if (present(sensor)) env = sensor
+    if (len_trim(env) == 0) call get_environment_variable('ENERGY_SENSOR', env)
     if (len_trim(env) > 0) then
       if (index(env, 'power') > 0) then
         if (use_power(trim(env), basename_of(trim(env)))) then
@@ -586,7 +593,7 @@ contains
           return
         end if
       end if
-      e_scope = 'ENERGY_SENSOR='//trim(env)//' (unreadable, energy stays 0)'
+      e_scope = 'explicit sensor '//trim(env)//' (unreadable, energy stays 0)'
       call base_reset()
       return
     end if
@@ -770,7 +777,7 @@ contains
 
   ! =============================================================== intervals
   ! Deltas since the last call (or since init). ADVANCES the base: it is the
-  ! building block of energy_mark and what the trainer uses per checkpoint.
+  ! building block of energy_mark and what callers use per region.
   subroutine energy_interval(iv, tokens)
     type(energy_interval_t), intent(out) :: iv
     integer(int64), intent(in), optional :: tokens
@@ -778,8 +785,8 @@ contains
   end subroutine energy_interval
 
   ! The same delta WITHOUT advancing the base. Two uses:
-  !   * a progress trace that must not disturb the per-checkpoint interval;
-  !   * reading the numbers twice (report + card) without the second read
+  !   * a progress trace that must not disturb the per-region interval;
+  !   * reading the numbers twice (report + output) without the second read
   !     seeing an empty interval.
   ! energy_mark() is energy_interval() + the phase accounting; energy_peek() is
   ! the read-only twin.

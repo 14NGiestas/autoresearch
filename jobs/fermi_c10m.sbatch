@@ -6,6 +6,8 @@
 # Chinchilla-10M: d216, 200M tokens distintos (~20 tok/param), mix-200M.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 E=$(ls -t src/build/arch_d216_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 OMP_DYNAMIC=FALSE
 "$E" --weights /tmp/mix200/init10m --rows /tmp/mix200/rows_mix200.npy --out /tmp/w_c10m \

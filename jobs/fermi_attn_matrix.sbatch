@@ -19,14 +19,14 @@
 set -u
 cd /home/pauli/autoresearch
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-8}"
-BUILD=${ATTN_BUILD:-/tmp/attn_build_test}   # reusa build existente: evita corrida de build
+BUILD=${ATTN_BUILD:-/tmp/attn_build_test}/arch_d96_h6_kv2_l12_v8192_c1024
 echo "attnmat job=${SLURM_JOB_ID} $(date '+%F %H:%M:%S') load=$(cut -d' ' -f1 /proc/loadavg)"
 
-if [ ! -x "$(ls $BUILD/*/app/bench_attn 2>/dev/null | tail -1 || true)" ]; then
-  nix develop .#cpu-only --command bash -c "cd src && fortran-fpm build --features arch_d96_h6_kv2_l12_v8192_c1024 --build-dir $BUILD" 2>&1 | tail -1
-fi
-BA=$(ls $BUILD/*/app/bench_attn 2>/dev/null | tail -1)
-BG=$(ls $BUILD/*/app/bench_gemm 2>/dev/null | tail -1)
+# job_env builds the arch and publishes every app. No glob chooses a binary.
+bin/job_env 96 6 2 12 8192 1024 "$BUILD" "--T:src/app/bench_attn.f90" "linear3d_sgemm:src/app/bench_gemm.f90" || exit 2
+. "$BUILD/job_env.sh"
+BA="$APP_bench_attn"
+BG="$APP_bench_gemm"
 if [ -z "$BA" ] || [ -z "$BG" ]; then
   echo "FALHOU: build nao produziu bench_attn/bench_gemm em $BUILD (disco? erro de compilacao?)"
   exit 1

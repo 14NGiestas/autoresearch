@@ -8,8 +8,16 @@
 # se o bpb cair muito, o "piso" que medimos e do LR, nao do modelo.
 set -u
 cd /home/pauli/autoresearch
-BIN=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
-EV=$(ls -t src/build/arch_d96_h6_kv2_l12_v8192_c1024/*/app/eval_bpb | head -1)
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
+# The binaries come from bin/job_env, which builds the arch and publishes the
+# paths. src/build holds the live tree of scheduled jobs; we do not build there.
+BD=/tmp/ann65_bd/arch_d96_h6_kv2_l12_v8192_c1024
+bin/job_env 96 6 2 12 8192 1024 "$BD" \
+  "--anneal:src/app/train_run.f90" "--start_row:src/app/train_run.f90" || exit 2
+. "$BD/job_env.sh"
+BIN="$TRAIN_RUN"
+EV="$EVAL_BPB"
 BY=$HOME/.cache/autoresearch/tok_tables/token_bytes.txt
 CK=$(ls -d /tmp/scal65/step_* | sed 's/.*step_//' | sort -n | tail -1)
 echo "ann65 job=${SLURM_JOB_ID} partindo de step_$CK $(date '+%F %H:%M:%S')"

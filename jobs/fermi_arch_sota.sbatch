@@ -17,6 +17,8 @@
 # only worth a new kernel if this run shows a problem.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 export OMP_NUM_THREADS=8
 PY=.venv-numpy/bin/python3
 BY="$HOME/.cache/autoresearch/tok_tables/token_bytes.txt"
@@ -29,14 +31,12 @@ arm () {  # d heads kv
   local D=$1 H=$2 KV=$3
   local HD=$((D/H))
   local TAG="d${D}_h${H}_kv${KV}"
-  local OUT=/tmp/sota/$TAG BD=/tmp/sota/build_$TAG
+  local OUT=/tmp/sota/$TAG BD=/tmp/sota/build_$TAG/arch_d${D}_h${H}_kv${KV}_l12_v8192_c1024
   rm -rf "$OUT"
   $PY scripts/make_init.py --out "$OUT" --d "$D" --heads "$H" --kv "$KV" --layers 12 \
       --vocab 8192 --ctx 1024 --seed 7 >/dev/null || { echo "  $TAG: init falhou"; return; }
-  if [ -z "$(ls $BD/*/app/train_run 2>/dev/null | tail -1)" ]; then
-    bin/build_arch "$D" "$H" "$KV" 12 8192 1024 "$BD" > "$BD.log" 2>&1 || { echo "  $TAG: build falhou"; tail -2 "$BD.log"; return; }
-  fi
-  bin/job_env --build-dir "$BD" "--rows:src/app/train_run.f90" >/dev/null || exit 2
+  # job_env builds the arch and publishes the path. No glob chooses a binary.
+  bin/job_env "$D" "$H" "$KV" 12 8192 1024 "$BD" "--batch:src/app/train_run.f90" >/dev/null || exit 2
   . "$BD/job_env.sh"
   local BIN="$TRAIN_RUN"
   local T0=$(date +%s.%N)

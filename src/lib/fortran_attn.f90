@@ -20,7 +20,57 @@ module fortran_attn_mod
   use fortran_blas_mod, only: sgemm
   use fortran_math_mod, only: fast_softcap, fast_softcap_deriv
   implicit none
+
+  ! Sub-fases do caminho BLAS da atencao. O instrumento de fases do treino mede
+  ! a atencao inteira (attn_sgemm mais attn_bwd_sgemm) e mostrou que ela era 78
+  ! por cento do forward e 80 por cento do backward no d360. Faltava saber POR
+  ! QUE, e a lista de argumentos nao basta: o caminho tem sgemm e tem laco
+  ! elementwise. Estas fases separam os dois. O padrao e' o mesmo do treino:
+  ! ap_go abre, ap_lap fecha e acumula.
+  public :: attn_phase_reset, attn_phase_ms, attn_phase_name, NAP
+  integer, parameter :: NAP = 10
+  integer, parameter :: AP_F_G1 = 1, AP_F_SM = 2, AP_F_G2 = 3
+  integer, parameter :: AP_B_DP = 4, AP_B_GQK = 5, AP_B_SMP = 6
+  integer, parameter :: AP_B_DV = 7, AP_B_SMDS = 8, AP_B_DQK = 9
+  integer, parameter :: AP_B_MISC = 10
+  character(len=8), parameter :: ap_names(NAP) = [ character(len=8) :: &
+      'f_g1', 'f_softmx', 'f_g2', 'b_dp', 'b_gqk', 'b_sm_p', 'b_dv', &
+      'b_sm_ds', 'b_dqk', 'b_misc' ]
+  real(wp) :: apsec(NAP) = 0.0_wp
+  integer :: apt0 = 0, apt1 = 0, aprate = 0
 contains
+
+  ! Abre uma regiao medida da atencao. Fecha com ap_lap.
+  subroutine ap_go()
+    if (aprate == 0) call system_clock(apt0, aprate)
+    call system_clock(apt0)
+  end subroutine ap_go
+
+  ! Fecha a regiao aberta e soma o tempo dela na sub-fase i.
+  subroutine ap_lap(i)
+    integer, intent(in) :: i
+    call system_clock(apt1)
+    if (aprate > 0) apsec(i) = apsec(i) + &
+        real(real(apt1 - apt0, c_double)/real(aprate, c_double), wp)
+    apt0 = apt1
+  end subroutine ap_lap
+
+  subroutine attn_phase_reset()
+    apsec = 0.0_wp
+  end subroutine attn_phase_reset
+
+  ! Sub-fases, em milissegundos por passo, na ordem dos parametros AP_*.
+  subroutine attn_phase_ms(v, n)
+    real(wp), intent(out) :: v(:)
+    integer, intent(in) :: n
+    v = 1000.0_wp * apsec / real(max(n, 1), wp)
+  end subroutine attn_phase_ms
+
+  subroutine attn_phase_name(i, s)
+    integer, intent(in) :: i
+    character(len=*), intent(out) :: s
+    s = trim(ap_names(i))
+  end subroutine attn_phase_name
 
   ! Causal scaled dot-product attention
   ! q, k, v: (B, T, H, D)  out: (B, T, H, D)
@@ -191,11 +241,18 @@ contains
   ! Per (batch, head): S is a (T,T) scratch the caller owns and we reuse.
   ! Summation order differs from causal_attn, so expect ~1e-6 drift, not bit
   ! equality (asserted in test_attn_sgemm).
+  ! O CONTIGUOUS nos dummies de q,k,v,y tira um temporario por chamada sgemm.
+  ! O sgemm recebe a(*) (assumed-size), que exige um actual contiguo; o dummy
+  ! assumed-shape q(:) nao prova contiguidade, e entao o gfortran COPIA a matriz
+  ! inteira antes de cada chamada. Conferido no codigo gerado: attn_sgemm tinha
+  ! oito chamadas a internal_pack e attn_bwd_sgemm vinte; agora tem zero.
+  ! Medido no d360: o temporario valia 5 a 10 por cento da atencao. Os chamadores
+  ! passam arrays inteiros ou apontadores para alocacoes contiguas.
   subroutine attn_sgemm(q, k, v, y, B, T, H, K_H, D, S, cap, relu_attn, pos_frac, pos_n, relu_l1)
     integer(c_int), intent(in) :: B, T, H, K_H, D
-    real(wp), intent(in)  :: q(:), k(:), v(:)
-    real(wp), intent(out) :: y(:)
-    real(wp), intent(inout) :: S(:)          ! (T,T) scratch
+    real(wp), contiguous, intent(in)  :: q(:), k(:), v(:)
+    real(wp), contiguous, intent(out) :: y(:)
+    real(wp), contiguous, intent(inout) :: S(:)          ! (T,T) scratch
     real(wp), intent(in), optional :: cap
     logical, intent(in), optional :: relu_attn
     ! relu_l1: normaliza pela soma do relu da linha, a normalizacao L1, em vez de
@@ -233,6 +290,7 @@ contains
       do bb = 1, H
         kb = (bb - 1) / rep + 1
         ! ---- S = Q K^T (scaled), one sgemm per (batch, head) ----
+        call ap_go()
         m = int(T, c_int64_t); n = int(T, c_int64_t); kk = int(D, c_int64_t)
         lda = int(K_H*D, c_int64_t); ldb = int(H*D, c_int64_t)
         ldc = int(T, c_int64_t)
@@ -240,8 +298,16 @@ contains
              k((aa-1)*T*K_H*D + (kb-1)*D + 1:), lda, &
              q((aa-1)*T*H*D + (bb-1)*D + 1:), ldb, &
              0.0_wp, S, ldc)
+        call ap_lap(AP_F_G1)
         ! ---- causal mask + softmax, row by row ----
+        ! Paralelo sobre as linhas. A linha ii toca so' a linha ii de S, logo nao
+        ! ha' corrida e o resultado fica bit a bit igual. Medido no d360: este
+        ! laco era 80 por cento do tempo da atencao do forward, e corria numa so'
+        ! thread dentro de um passo com oito. mx, sm e inv sao de cada linha e
+        ! por isso sao private.
+        call ap_go()
         npos = 0
+        !$omp parallel do private(jj, mx, sm, inv) reduction(+:npos)
         do ii = 1, T
           mx = -huge(1.0_wp)
           do jj = 1, ii
@@ -291,6 +357,7 @@ contains
             S((ii-1)*T + jj) = 0.0_wp
           end do
         end do
+        !$omp end parallel do
         if (present(pos_frac)) then
           ! O denominador era T*(T+1)/2, presumido. A fracao saia 4,6, maior que 1,
           ! o que e' impossivel. Agora o denominador e' CONTADO no mesmo laco que
@@ -300,12 +367,15 @@ contains
           if (present(pos_n)) pos_n(bb) = pos_n(bb) + 1
         end if
         ! ---- Y = P V ----
+        call ap_lap(AP_F_SM)
+        call ap_go()
         m = int(D, c_int64_t); n = int(T, c_int64_t); kk = int(T, c_int64_t)
         lda = int(K_H*D, c_int64_t); ldb = int(T, c_int64_t)
         ldc = int(H*D, c_int64_t)
         call sgemm('N', 'N', m, n, kk, 1.0_wp, &
              v((aa-1)*T*K_H*D + (kb-1)*D + 1:), lda, S, ldb, &
              0.0_wp, y((aa-1)*T*H*D + (bb-1)*D + 1:), ldc)
+        call ap_lap(AP_F_G2)
       end do
     end do
   end subroutine attn_sgemm
@@ -723,13 +793,15 @@ contains
   ! column-major matrix (D,T), so each operand's transposed view is spelled
   ! out explicitly. Scratch (caller-owned, reused across layers):
   !   SP, dPbuf, dSbuf : (TT*TT), dkv: (2*TT*K_HH*DD) for the dK/dV accumulators.
+  ! CONTIGUOUS pelo mesmo motivo do attn_sgemm: sem ele cada sgemm ganha um
+  ! temporario, e esta rotina faz cinco sgemm por cabeca de consulta.
   subroutine attn_bwd_sgemm(dy, q, k, v, dq, dk, dv, BB, TT, HH, K_HH, DD, &
        SP, dPbuf, dSbuf, dkv, cap, relu_attn, relu_l1)
     integer(c_int), intent(in) :: BB, TT, HH, K_HH, DD
-    real(wp), intent(in)  :: dy(:), q(:), k(:), v(:)
-    real(wp), intent(out) :: dq(:)
-    real(wp), intent(inout) :: dk(:), dv(:)
-    real(wp), intent(inout) :: SP(:), dPbuf(:), dSbuf(:), dkv(:)
+    real(wp), contiguous, intent(in)  :: dy(:), q(:), k(:), v(:)
+    real(wp), contiguous, intent(out) :: dq(:)
+    real(wp), contiguous, intent(inout) :: dk(:), dv(:)
+    real(wp), contiguous, intent(inout) :: SP(:), dPbuf(:), dSbuf(:), dkv(:)
     real(wp), intent(in), optional :: cap
     logical, intent(in), optional :: relu_attn
     ! relu_l1: relu normalizado pela soma do relu da linha (L1), em vez de por T.
@@ -751,6 +823,7 @@ contains
     do ia = 1, BB
       do kb = 1, K_HH
         ! zero this kv head's accumulators (strided: one head of every token)
+        call ap_go()
         do ii = 1, TT
           do jj = 1, DD
             dkv((ii-1)*K_HH*DD + (kb-1)*DD + jj) = 0.0_wp
@@ -760,6 +833,7 @@ contains
         do ib = (kb-1)*(HH/K_HH) + 1, kb*(HH/K_HH)
           ! ---- dP = dY V^T ----  (independent of P: computed first, so that
           ! dSbuf is free to hold the capped scores for the derivative below)
+          call ap_go()
           m = int(TT, c_int64_t); n = int(TT, c_int64_t); kk = int(DD, c_int64_t)
           lda = int(K_HH*DD, c_int64_t); ldb = int(HH*DD, c_int64_t)
           ldc = int(TT, c_int64_t)
@@ -767,7 +841,9 @@ contains
                v((ia-1)*TT*K_HH*DD + (kb-1)*DD + 1:), lda, &
                dy((ia-1)*TT*HH*DD + (ib-1)*DD + 1:), ldb, &
                0.0_wp, dPbuf, ldc)
+          call ap_lap(AP_B_DP)
           ! ---- P = softmax(cap(scale*Q K^T)) with the causal mask (row-major) ----
+          call ap_go()
           m = int(TT, c_int64_t); n = int(TT, c_int64_t); kk = int(DD, c_int64_t)
           lda = int(K_HH*DD, c_int64_t); ldb = int(HH*DD, c_int64_t)
           ldc = int(TT, c_int64_t)
@@ -775,6 +851,11 @@ contains
                k((ia-1)*TT*K_HH*DD + (kb-1)*DD + 1:), lda, &
                q((ia-1)*TT*HH*DD + (ib-1)*DD + 1:), ldb, &
                0.0_wp, SP, ldc)
+          call ap_lap(AP_B_GQK)
+          call ap_go()
+          ! Paralelo sobre as linhas, como no forward: a linha ii escreve so' a
+          ! linha ii de SP, e mx, sm e inv sao de cada linha.
+          !$omp parallel do private(jj, mx, sm, inv)
           do ii = 1, TT
             mx = -huge(1.0_wp)
             do jj = 1, ii
@@ -820,15 +901,22 @@ contains
               SP((ii-1)*TT + jj) = 0.0_wp
             end do
           end do
+          !$omp end parallel do
+          call ap_lap(AP_B_SMP)
           ! ---- dV += P^T dY ----
+          call ap_go()
           m = int(DD, c_int64_t); n = int(TT, c_int64_t); kk = int(TT, c_int64_t)
           lda = int(HH*DD, c_int64_t); ldb = int(TT, c_int64_t)
           ldc = int(K_HH*DD, c_int64_t)
           call sgemm('N', 'T', m, n, kk, 1.0_wp, &
                dy((ia-1)*TT*HH*DD + (ib-1)*DD + 1:), lda, SP, ldb, &
                1.0_wp, dkv(TT*K_HH*DD + (kb-1)*DD + 1:), ldc)
+          call ap_lap(AP_B_DV)
+          call ap_go()
           ! ---- dS (mascarado). Softmax: P*(dP - rowsum). ReLU: (S>0)*dP/T, sem
           ! rowsum e sem P -- a derivada do relu e' so' a mascara.
+          ! Paralelo sobre as linhas: a linha ii le' e escreve so' a linha ii.
+          !$omp parallel do private(jj, sm, rowsum)
           do ii = 1, TT
             if (relu_a) then
               if (l1_a) then
@@ -886,7 +974,10 @@ contains
               dSbuf((ii-1)*TT + jj) = 0.0_wp
             end do
           end do
+          !$omp end parallel do
+          call ap_lap(AP_B_SMDS)
           ! ---- dQ = scale * dS K (unique per query head: plain write) ----
+          call ap_go()
           m = int(DD, c_int64_t); n = int(TT, c_int64_t); kk = int(TT, c_int64_t)
           lda = int(K_HH*DD, c_int64_t); ldb = int(TT, c_int64_t)
           ldc = int(HH*DD, c_int64_t)
@@ -900,6 +991,7 @@ contains
           call sgemm('N', 'T', m, n, kk, scale, &
                q((ia-1)*TT*HH*DD + (ib-1)*DD + 1:), lda, dSbuf, ldb, &
                1.0_wp, dkv((kb-1)*DD + 1:), ldc)
+          call ap_lap(AP_B_DQK)
         end do
         ! ---- fold the accumulated dK/dV of this kv head into the outputs ----
         do ii = 1, TT
@@ -912,6 +1004,7 @@ contains
                 + dkv(TT*K_HH*DD + (kb-1)*DD + (ii-1)*K_HH*DD + jj)
           end do
         end do
+        call ap_lap(AP_B_MISC)
       end do
     end do
   end subroutine attn_bwd_sgemm

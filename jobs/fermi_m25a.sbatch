@@ -8,6 +8,8 @@
 # Sopa iff drift<0.1 (hyp_b6e33a).
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 E=$(ls -t src/build/arch_d360_h6_kv2_l12_v8192_c1024/*/app/train_run | head -1)
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 OMP_DYNAMIC=FALSE
 "$E" --weights /tmp/m25_init --rows /tmp/mix/rows_m25b.npy --out /tmp/w_m25a \

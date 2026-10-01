@@ -64,10 +64,12 @@ program eval_bpb
       '  eval_bpb --weights DIR --rows FILE [--attn naive|blas]', &
       '           [--batch N]', &
       'OPTIONS', &
-      '  --attn MODE   naive (default, the kernel every recorded bpb used) or', &
-      '                blas: attn_sgemm, ~13x faster at T=2048; qkhop: QK-hop (sem V)', &
-      '                ~3e-06. Use blas to make a bpb pass affordable; use', &
-      '                naive to reproduce an older number exactly.', &
+      '  --attn MODE   naive, blas or qkhop. naive is the default and is the', &
+      '                slow reference kernel. blas calls attn_sgemm. No', &
+      '                recorded bpb pass used naive: every driver passes', &
+      '                --attn blas. Use blas to make a bpb pass affordable.', &
+      '                qkhop is the QK-hop kernel without V. The three agree', &
+      '                to about 1e-6.', &
       '  --batch N     rows per forward pass (default 1). N>1 amortizes the', &
       '                40MB weight stream over N rows (GEMV->GEMM); output', &
       '                is identical, row order preserved.'], &

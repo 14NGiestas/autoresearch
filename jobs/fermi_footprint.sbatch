@@ -8,6 +8,8 @@
 # Resposta: roda o d216 (10M params, mesmo T=1024) por 120 passos e le o RSS.
 set -u
 cd /home/pauli/autoresearch
+# Disk gate: a checkpoint run needs room. Stop early when the disk is full.
+bin/disk_preflight / || exit 3
 for A in d96 d216; do
   BIN=$(ls -t src/build/arch_$A*/gfortran_*/app/train_run 2>/dev/null | head -1)
   W=/tmp/mix/init3m; R=/tmp/mix/rows_f0.npy
