@@ -32,16 +32,18 @@ if [ ! -f "$SRC" ] || [ ! -f "$HLD" ]; then
   echo "para o refazer, ver scripts/pool_from_text.py e scripts/fetch_pg_pt.py"
   exit 3
 fi
-if [ ! -f "$D/data/rows_f0_tile32.npy" ]; then
+if [ ! -f "$D/data/rows_f0_tile16.npy" ]; then
   # Um SCRIPT, nao um comando uv: o `uv run --with numpy python` usa o Python do
   # sistema, que aqui e' 3.10, e o numpy 2.5.2 exige 3.12. Com o cabecalho PEP 723 o
   # uv traz o interpretador certo. A primeira versao deste bloco falhava por isso, e
   # a falha aparecia como 'train_run nao buildado', que aponta para o sitio errado.
-  # O K=1 precisa de 7808*122 = 952.576 linhas e o pool original tem 62496. Com
-  # times=2 ficavam 124.992, sete vezes short, e o train_run morria na 9a rodada
-  # porque o start_row saia do ficheiro. 8x dao 512M tokens e ocupam 2 GB.
-  uv run scripts/tile_rows.py --in "$SRC" --out "$D/data/rows_f0_tile32.npy" \
-      --times 8 || { echo "PREFLIGHT FALHOU: nao consegui tilar o pool"; exit 3; }
+  # O K=1 precisa de 7808*122 = 952.576 linhas e o pool original tem 62496.
+  # times=4 da 999.936, que cobre, e ocupa 4,1 GB. times=2 dava 124.992, sete
+  # vezes short, e o train_run morria na 9a rodada com o start_row a sair do
+  # ficheiro. Baixar o --rounds tambem servia, mas mudaria o compute e a curva
+  # deixaria de ser comparável com os bracos registados.
+  uv run scripts/tile_rows.py --in "$SRC" --out "$D/data/rows_f0_tile16.npy" \
+      --times 4 || { echo "PREFLIGHT FALHOU: nao consegui tilar o pool"; exit 3; }
 fi
 cp -f "$HLD" "$D/data/rows_holdout.npy"
 if [ ! -f "$D/init_d96/arch.txt" ]; then
@@ -69,13 +71,14 @@ fi
 # O --nfull tem de ser o numero de linhas do pool JA TILADO. Tilei o pool e nao mudei
 # o --nfull, e o train_run morreu na 8a rodada com start_row a sair do pool. Sao
 # dois numeros que andam juntos e eu tratei-os como separados.
-NFULL=499968   # 62496 * 8, o pool depois de tiled
+NFULL=999936   # 62496 * 16, o pool depois de tiled 4x
 # O compute fixo e' 7808 passos de worker. Com R rodadas por worker isso sao
 # R*122 linhas de pool por worker, e o slice comeca em (k-1)*R*122. O maior
 # start_row e' por isso R*122*(K-1) no K=1 e R*122 no K grande. O pool tem de
 # cobrir R*122*K, e e' isso que o preflight confere: com 7808 rodadas no K=1
-# seriam 952.576 linhas, e o pool tiled so' da 499.968. O preflight falha aqui e
-# e' o certo: e' o desenho do braco que esta' errado, nao o pool.
+# seriam 952.576 linhas. Com o tiling 4x sobre o tile8 o pool da 999.936 e o
+# preflight passa; com times=2, que foi o que cheguei a tentar, dava 124.992 e o
+# train_run morria na 9a rodada.
 NEED=$((7808 * 122))
 [ "$NFULL" -ge "$NEED" ] || {
   echo "PREFLIGHT FALHOU: o K=1 com 7808 rodadas precisa de $NEED linhas e o pool"
@@ -84,7 +87,7 @@ NEED=$((7808 * 122))
   exit 3; }
 echo "pool com 124992 linhas: o --nfull tem de acompanhar o tiling, senao o"
 echo "start_row sai do pool. E' o --nfull que o driver usa para o ntrain."
-for NEC in "$D/data/rows_f0_tile32.npy" "$D/data/rows_holdout.npy" "$D/init_d96/arch.txt"; do
+for NEC in "$D/data/rows_f0_tile16.npy" "$D/data/rows_holdout.npy" "$D/init_d96/arch.txt"; do
   [ -f "$NEC" ] || { echo "PREFLIGHT FALHOU: falta $NEC"; exit 3; }
 done
 echo "preflight ok: pool, holdout e init presentes"
@@ -115,7 +118,7 @@ for K in 1 2 4 8 16; do
   echo "=== braco K=$K, ${R} rodadas por worker, compute fixo 7808"
   uv run scripts/fedavg_rounds.py \
       --regime federated --k "$K" --tau 122 --rounds "$R" \
-      --init "$D/init_d96" --rows "$D/data/rows_f0_tile32.npy" \
+      --init "$D/init_d96" --rows "$D/data/rows_f0_tile16.npy" \
       --holdout "$D/data/rows_holdout.npy" \
       --nfull 124992 \
       --reset-moments --outer nesterov --outer-lr 0.7 \
