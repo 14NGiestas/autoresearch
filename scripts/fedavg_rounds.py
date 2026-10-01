@@ -202,7 +202,13 @@ def main():
                          "com fase/ordem diferente por worker (data-parallel emulado)")
     ap.add_argument("--phase", type=int, default=39,
                     help="deslocamento de start_row entre workers no regime parallel")
+    ap.add_argument("--nfull", type=int, default=7812,
+                    help="linhas de treino do pool. O default 7812 e' o valor dos "
+                         "runs registados; um pool novo pode precisar de outro.")
     ap.add_argument("--no-eval", action="store_true")
+    ap.add_argument("--threads", type=int, default=8,
+                    help="threads de cada worker (OMP/BLAS). O default 8 e' o dos "
+                         "runs registados; baixe para dividir a maquina.")
     a = ap.parse_args()
 
     # Disk gate. A run of 16 rounds with 4 workers writes about 64 GB. Stop
@@ -221,12 +227,14 @@ def main():
     RESET_MOMENTS = a.reset_moments
     CARRY_OUTER_STATE = a.carry_outer_state
     CARRY_PER_WORKER = a.carry_per_worker
+    global NFULL
+    NFULL = a.nfull
     train = pick("train_run", a.init, a.build_dir)
     evb = pick("eval_bpb", a.init, a.build_dir)
     hold = np.load(a.holdout, mmap_mode="r")
     os.makedirs(a.out, exist_ok=True)
-    env = dict(os.environ, OMP_NUM_THREADS="8", OPENBLAS_NUM_THREADS="8",
-               OMP_DYNAMIC="FALSE")
+    env = dict(os.environ, OMP_NUM_THREADS=str(a.threads),
+               OPENBLAS_NUM_THREADS=str(a.threads), OMP_DYNAMIC="FALSE")
     slice_sz = NFULL // a.k
     if a.regime == "parallel":
         # Data-parallel: todos veem o MESMO pool (7812 linhas, mesma distribuicao),
@@ -250,8 +258,8 @@ def main():
     total = a.k * a.rounds * a.tau
     print(f"K={a.k} tau={a.tau} R={a.rounds} lr={a.lr:g} anneal={a.anneal} "
           f"regime={a.regime}", flush=True)
-    print(f"  passos/worker={a.rounds*a.tau} (wall-clock)  compute={total} passos")
-    print(f"  baseline justo: run unico de {total} passos")
+    print(f"  passos/worker={a.rounds*a.tau} (wall-clock)  compute={total} passos", flush=True)
+    print(f"  baseline justo: run unico de {total} passos", flush=True)
 
     common = os.path.join(a.out, "round0_common")
     if not os.path.exists(common):
@@ -318,7 +326,7 @@ def main():
                 _ck.save_ckpt_dir(nxt, new_w, like=common, op="outer_nesterov",
                                   extra_meta=extra)
             json.dump({k: v.tolist() for k, v in ukeys.items()}, open(ufile, "w"))
-            print(f"    outer nesterov: lr={a.outer_lr} mu={a.outer_mom}")
+            print(f"    outer nesterov: lr={a.outer_lr} mu={a.outer_mom}", flush=True)
         if CARRY_PER_WORKER:
             wseed = per_worker_seeds(nxt, workers, os.path.join(a.out, f"r{r+1}_wseed"))
         common = nxt
@@ -334,7 +342,7 @@ def main():
     if history:
         with open(os.path.join(a.out, "history.json"), "w") as f:
             json.dump({"config": vars(a), "history": history}, f, indent=1)
-        print(f"  -> {os.path.join(a.out, 'history.json')}")
+        print(f"  -> {os.path.join(a.out, 'history.json')}", flush=True)
 
 
 if __name__ == "__main__":
