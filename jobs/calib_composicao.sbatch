@@ -43,9 +43,25 @@ PY
 fi
 cp -f "$HLD" "$D/data/rows_holdout.npy"
 if [ ! -f "$D/init_d96/arch.txt" ]; then
+  # O template e' obrigatorio e o /tmp foi limpo: usa-se um que exista. Os
+  # templates sao copiados verbatim e nao dependem da arch, por isso qualquer um
+  # serve. Procura-se em varios sitios antes de falhar.
+  TPL=""
+  for CAND in /tmp/l1p/init/template.txt \
+              /tmp/mix/init3m/template.txt \
+              /tmp/size/init_d360/template.txt; do
+    [ -f "$CAND" ] && { TPL="$CAND"; break; }
+  done
+  if [ -z "$TPL" ]; then
+    echo "PREFLIGHT FALHOU: nao ha' nenhum template.txt em /tmp, e o make_init exige um."
+    echo "qualquer init servia: o template e' copiado verbatim e nao depende da arch."
+    exit 3
+  fi
+  echo "template: $TPL"
   uv run scripts/make_init.py --out "$D/init_d96" --d 96 --heads 6 --kv 2 \
     --layers 12 --vocab 8192 --ctx 1024 --seed 7 \
-    --template-file /tmp/size/init_d360/template.txt 2>&1 | tail -1
+    --template-file "$TPL" 2>&1 | tail -2
+  [ -f "$D/init_d96/arch.txt" ] || { echo "FALHOU o init d96"; exit 3; }
 fi
 
 BD="$D/bd/arch_d96_h6_kv2_l12_v8192_c1024"
