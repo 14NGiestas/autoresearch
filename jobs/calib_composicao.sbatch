@@ -71,16 +71,16 @@ fi
 # O --nfull tem de ser o numero de linhas do pool JA TILADO. Tilei o pool e nao mudei
 # o --nfull, e o train_run morreu na 8a rodada com start_row a sair do pool. Sao
 # dois numeros que andam juntos e eu tratei-os como separados.
-# O --nfull vem do FICHEIRO, nunca de uma constante escrita a mao. Um pool stale de
-# uma tentativa anterior fez o if [ ! -f ] saltar o tiling e deixou o --nfull no
-# numero velho, e o train_run morreu na 9a rodada outra vez. A constante e' a
-# segunda leitura, so' para conferir; se divergirem, o job falha.
+# O --nfull vem do FICHEIRO. Tres vezes o train_run morreu na 9a rodada e duas
+# foram por um artefacto: um pool stale de uma tentativa anterior, e eu a apagar o
+# ficheiro a MEIO de uma corrida. Ler o numero do ficheiro e' o unico sitio
+# certo; a constante e' so' a segunda leitura, e se divergirem o job falha.
 NFULL=$(uv run scripts/tile_rows.py --count-only "$D/data/rows_f0_tile16.npy" 2>/dev/null || echo 0)
-[ "$NFULL" -gt 0 ] || { echo "PREFLIGHT FALHOU: nao consegui ler o numero de linhas do pool"; exit 3; }
-echo "pool com $NFULL linhas (constante: 999936)"
+[ "$NFULL" -gt 0 ] || { echo "PREFLIGHT FALHOU: o pool nao esta' la, ou nao o consegui ler"; exit 3; }
+echo "preflight: pool com $NFULL linhas (constante 999936)"
 [ "$NFULL" = "999936" ] || {
   echo "PREFLIGHT FALHOU: o pool tem $NFULL linhas e o job espera 999936."
-  echo "um ficheiro stale de uma tentativa anterior em $D/data. Apaga-o e corre."
+  echo "Apaga $D/data e corre de novo, para o tiling ser feito de raiz."
   exit 3; }
 # O compute fixo e' 7808 passos de worker. Com R rodadas por worker isso sao
 # R*122 linhas de pool por worker, e o slice comeca em (k-1)*R*122. O maior
