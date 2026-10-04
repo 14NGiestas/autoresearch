@@ -37,13 +37,13 @@ if [ ! -f "$D/data/rows_f0_tile16.npy" ]; then
   # sistema, que aqui e' 3.10, e o numpy 2.5.2 exige 3.12. Com o cabecalho PEP 723 o
   # uv traz o interpretador certo. A primeira versao deste bloco falhava por isso, e
   # a falha aparecia como 'train_run nao buildado', que aponta para o sitio errado.
-  # O K=1 precisa de 7808*122 = 952.576 linhas e o pool original tem 62496.
-  # times=4 da 999.936, que cobre, e ocupa 4,1 GB. times=2 dava 124.992, sete
-  # vezes short, e o train_run morria na 9a rodada com o start_row a sair do
-  # ficheiro. Baixar o --rounds tambem servia, mas mudaria o compute e a curva
-  # deixaria de ser comparável com os bracos registados.
+  # O SRC ja e' o tile8, com 62496 linhas, que sao 8x o pool original de 7812.
+  # O K=1 precisa de 7808*122 = 952.576. Portanto times=16 sobre o tile8, que da
+  # 999.936 e ocupa 4,1 GB. times=4 dava so 249.984, ainda quatro vezes short.
+  # Baixar o --rounds tambem serviria, mas mudaria o compute e a curva deixaria
+  # de ser comparavel com os bracos registados.
   uv run scripts/tile_rows.py --in "$SRC" --out "$D/data/rows_f0_tile16.npy" \
-      --times 4 || { echo "PREFLIGHT FALHOU: nao consegui tilar o pool"; exit 3; }
+      --times 16 || { echo "PREFLIGHT FALHOU: nao consegui tilar o pool"; exit 3; }
 fi
 cp -f "$HLD" "$D/data/rows_holdout.npy"
 if [ ! -f "$D/init_d96/arch.txt" ]; then
@@ -71,7 +71,17 @@ fi
 # O --nfull tem de ser o numero de linhas do pool JA TILADO. Tilei o pool e nao mudei
 # o --nfull, e o train_run morreu na 8a rodada com start_row a sair do pool. Sao
 # dois numeros que andam juntos e eu tratei-os como separados.
-NFULL=999936   # 62496 * 16, o pool depois de tiled 4x
+# O --nfull vem do FICHEIRO, nunca de uma constante escrita a mao. Um pool stale de
+# uma tentativa anterior fez o if [ ! -f ] saltar o tiling e deixou o --nfull no
+# numero velho, e o train_run morreu na 9a rodada outra vez. A constante e' a
+# segunda leitura, so' para conferir; se divergirem, o job falha.
+NFULL=$(uv run scripts/tile_rows.py --count-only "$D/data/rows_f0_tile16.npy" 2>/dev/null || echo 0)
+[ "$NFULL" -gt 0 ] || { echo "PREFLIGHT FALHOU: nao consegui ler o numero de linhas do pool"; exit 3; }
+echo "pool com $NFULL linhas (constante: 999936)"
+[ "$NFULL" = "999936" ] || {
+  echo "PREFLIGHT FALHOU: o pool tem $NFULL linhas e o job espera 999936."
+  echo "um ficheiro stale de uma tentativa anterior em $D/data. Apaga-o e corre."
+  exit 3; }
 # O compute fixo e' 7808 passos de worker. Com R rodadas por worker isso sao
 # R*122 linhas de pool por worker, e o slice comeca em (k-1)*R*122. O maior
 # start_row e' por isso R*122*(K-1) no K=1 e R*122 no K grande. O pool tem de

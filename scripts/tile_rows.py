@@ -16,10 +16,19 @@ import argparse
 import numpy as np
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--in", dest="src", required=True)
-ap.add_argument("--out", dest="dst", required=True)
-ap.add_argument("--times", type=int, required=True)
+ap.add_argument("--in", dest="src")
+ap.add_argument("--out", dest="dst")
+ap.add_argument("--times", type=int)
+ap.add_argument("--count-only", help="imprime so' o numero de linhas e sai")
 a = ap.parse_args()
+
+if a.count_only:
+    # Le o numero de linhas do ficheiro. E' assim que o job descobre o NFULL real,
+    # em vez de confiar numa constante escrita a mao ao lado.
+    print(np.load(a.count_only, mmap_mode="r").shape[0])
+    raise SystemExit(0)
+if not a.src or not a.dst:
+    raise SystemExit("--in e --out sao obrigatorios, ou entao usa --count-only")
 
 if a.times < 1:
     raise SystemExit("--times tem de ser pelo menos 1")
