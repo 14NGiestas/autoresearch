@@ -26,7 +26,13 @@ FREE=$(df -BG --output=avail /tmp | tail -1 | tr -dc '0-9')
 echo "disco: ${FREE}G livres (minimo 40)"
 [ "$FREE" -ge 40 ] || { echo "PREFLIGHT FALHOU: so' ${FREE}G e o run grava perto de 100 GB"; exit 3; }
 
-SRC=/tmp/l1p/rows.npy
+# O --nfull e' a REGIAO LOGICA de treino, e o que mantem a comparacao com os runs
+# registados: 7812. O POOL e' que tem de cobrir a janela federated, que com K=4 e
+# R=96 rodadas da 60442 linhas. Encher o --nfull com o tamanho do pool engole o
+# slice e faz a janela sair do fim: e' o que o preflight do driver dizia, e eu li-o
+# mal. Por isso usa-se o tile8, que tem 62496 linhas e ja' cobre a janela.
+SRC=/tmp/d360_sweep/data/rows_f0_tile8.npy
+NFULL_LOGICO=7812
 HLD=/tmp/l1p/rows_holdout.npy
 for F in "$SRC" "$HLD"; do
   [ -f "$F" ] || { echo "PREFLIGHT FALHOU: falta $F"; exit 3; }
@@ -35,7 +41,15 @@ done
 # O nfull le-se do ficheiro. Um valor escrito a mao ao lado custou sete jobs hoje.
 NFULL=$(uv run scripts/tile_rows.py --count-only "$SRC" 2>/dev/null || echo 0)
 [ "$NFULL" -gt 0 ] || { echo "PREFLIGHT FALHOU: nao consegui ler o numero de linhas"; exit 3; }
-NEED=$((6 * 7812))   # 6 epocas: o pool tem 48854 linhas, 7 nao cabem
+ROUNDS=96                       # 6 epocas x 16 rodadas
+R_ROUNDS=$ROUNDS
+NEED=$((6 * 7812))            # a regiao logica: 6 epocas
+JANELA=$((R_ROUNDS * 122))    # o que a janela federated precisa do pool
+[ "$NFULL" -ge "$JANELA" ] || {
+  echo "PREFLIGHT FALHOU: a janela precisa de $JANELA linhas e o pool da $NFULL"
+  echo "tila o pool com tile_rows.py ate cobrir $JANELA"
+  exit 3; }
+echo "pool: $NFULL linhas, janela federated precisa de $JANELA, nfull logico $NFULL_LOGICO"
 [ "$NFULL" -ge "$NEED" ] || {
   echo "PREFLIGHT FALHOU: o pool tem $NFULL linhas e 8 epocas precisam de $NEED."
   echo "com $NFULL linhas cabem $((NFULL / 7812)) epocas. Baixa o --rounds de 128."
@@ -51,9 +65,9 @@ echo "inicio $(date '+%F %H:%M:%S')"
 # 96 rodadas = 16 rodadas por epoca x 6 epocas. Com o pool limpo o start_row
 # avanca 4 x 122 por rodada, e a fatia mais alta comeca em 124992, que cabe.
 uv run scripts/fedavg_rounds.py \
-    --regime federated --k 4 --tau 122 --rounds 96 \
+    --regime federated --k 4 --tau 122 --rounds "$ROUNDS" \
     --init /tmp/d360_sweep/init_d360h10 --rows "$SRC" --holdout "$HLD" \
-    --nfull "$NFULL" \
+    --nfull "$NFULL_LOGICO" \
     --reset-moments --outer nesterov --outer-lr 0.7 \
     --build-dir "$D/bd" --out "$D/out" \
     || { echo "FALHOU o driver (rc=$?)"; exit 4; }
