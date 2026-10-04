@@ -12,8 +12,8 @@
 # 8 epocas de 7812 linhas e' o que cabe sem passar do fim.
 #
 # A comparacao e' de igual para igual em tokens:
-#   A) tiled 8x    -> 64,3M tokens,  8,0M distintos -> 1,98375 (medido)
-#   B) pool limpo  -> 64,0M tokens, 50,0M distintos -> este run
+#   A) tiled 8x    -> 64,3M tokens,  8,0M distintos -> 1,98375 (medido, 8 epocas)
+#   B) pool limpo  -> 48,0M tokens, 48,0M distintos -> este run (6 epocas)
 # Se (B) der 1,98 ou melhor, o ganho das epocas era learning. Se der pior, era
 # repeticao, e o limite da bancada sao os DADOS, nao o compute.
 set -u
@@ -35,7 +35,7 @@ done
 # O nfull le-se do ficheiro. Um valor escrito a mao ao lado custou sete jobs hoje.
 NFULL=$(uv run scripts/tile_rows.py --count-only "$SRC" 2>/dev/null || echo 0)
 [ "$NFULL" -gt 0 ] || { echo "PREFLIGHT FALHOU: nao consegui ler o numero de linhas"; exit 3; }
-NEED=$((8 * 7812))
+NEED=$((6 * 7812))   # 6 epocas: o pool tem 48854 linhas, 7 nao cabem
 [ "$NFULL" -ge "$NEED" ] || {
   echo "PREFLIGHT FALHOU: o pool tem $NFULL linhas e 8 epocas precisam de $NEED."
   echo "com $NFULL linhas cabem $((NFULL / 7812)) epocas. Baixa o --rounds de 128."
@@ -48,10 +48,10 @@ bin/job_env 360 10 2 12 8192 1024 "$BD" "pick:scripts/fedavg_rounds.py" || exit 
 echo "binario: $TRAIN_RUN  fonte: $SRC_HASH"
 echo "inicio $(date '+%F %H:%M:%S')"
 
-# 128 rodadas = 16 rodadas por epoca x 8 epocas. Com o pool limpo o start_row
+# 96 rodadas = 16 rodadas por epoca x 6 epocas. Com o pool limpo o start_row
 # avanca 4 x 122 por rodada, e a fatia mais alta comeca em 124992, que cabe.
 uv run scripts/fedavg_rounds.py \
-    --regime federated --k 4 --tau 122 --rounds 128 \
+    --regime federated --k 4 --tau 122 --rounds 96 \
     --init /tmp/d360_sweep/init_d360h10 --rows "$SRC" --holdout "$HLD" \
     --nfull "$NFULL" \
     --reset-moments --outer nesterov --outer-lr 0.7 \
