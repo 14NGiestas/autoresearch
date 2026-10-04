@@ -22,7 +22,7 @@ cd /home/pauli/autoresearch || exit 1
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 OMP_DYNAMIC=FALSE
 mkdir -p "$D"
 
-FREE=$(df -BG --output=avail /tmp | tail 1 | tr -dc '0-9')
+FREE=$(df -BG --output=avail /tmp | tail -1 | tr -dc '0-9')
 echo "disco: ${FREE}G livres (minimo 40)"
 [ "$FREE" -ge 40 ] || { echo "PREFLIGHT FALHOU: so' ${FREE}G e o run grava perto de 100 GB"; exit 3; }
 
