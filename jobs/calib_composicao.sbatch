@@ -95,8 +95,6 @@ NEED=$((7808 * 122))
   echo "tem $NFULL. Ou se tile mais, ou se baixa o --rounds. O que NUNCA e' certo e"
   echo "deixar o train_run morrer na 9a rodada, que e' o que aconteceu cinco vezes."
   exit 3; }
-echo "pool com 124992 linhas: o --nfull tem de acompanhar o tiling, senao o"
-echo "start_row sai do pool. E' o --nfull que o driver usa para o ntrain."
 for NEC in "$D/data/rows_f0_tile16.npy" "$D/data/rows_holdout.npy" "$D/init_d96/arch.txt"; do
   [ -f "$NEC" ] || { echo "PREFLIGHT FALHOU: falta $NEC"; exit 3; }
 done
@@ -130,7 +128,7 @@ for K in 1 2 4 8 16; do
       --regime federated --k "$K" --tau 122 --rounds "$R" \
       --init "$D/init_d96" --rows "$D/data/rows_f0_tile16.npy" \
       --holdout "$D/data/rows_holdout.npy" \
-      --nfull 124992 \
+      --nfull "$NFULL" \
       --reset-moments --outer nesterov --outer-lr 0.7 \
       --build-dir "$BROOT" --out "$D/out/k${K}" || echo "FALHOU o braco K=$K (rc=$?)"
 done
