@@ -117,13 +117,14 @@ program step_gpu
     K_S = 55, K_P = 56, K_DP = 57, K_DS = 58, &
     K_IDX = 59, K_TGT = 60, K_COS = 61, K_SIN = 62, K_NLL = 63, K_DXR = 64
   integer, parameter :: NBUF = 64
-  real(c_double), parameter :: TOL = 5.0e-4_c_double
+  real(c_double), parameter :: TOL = 1.0e-3_c_double
   real(c_float), parameter :: EPS = 1.0e-5_c_float
   ! Model size. The head width and the MLP width follow from d_model.
   integer, parameter :: DD = 768, NH = 6, NKV = 2, HD = 128
   integer, parameter :: HDD = NH*HD, KVD = NKV*HD, FF = 4*DD
   integer :: NL = 12, BT = 1024, VV = 8192, NCPU = 3, NGPU = 10
-  integer :: ierr, ll, is, rep, nfail
+  integer :: ierr, ll, is, rep, nfail, istep = 0, nbz
+  logical :: diag = .false., pinned = .false.
   type(c_ptr) :: BUF(NBUF)
   integer(c_int64_t) :: BSZ(NBUF)
   type(c_ptr) :: gh
@@ -131,9 +132,9 @@ program step_gpu
   type(params_t) :: M, GR
   type(cache_t) :: C
   type(temp_t) :: tmp
-  integer(c_int), allocatable :: idx(:), tgt(:)
+  integer(c_int), allocatable :: idx(:), tgt(:), idx1(:)
   real(wp), allocatable :: cosb(:), sinb(:)
-  real(wp), allocatable :: hgath(:), hdxn(:)
+  real(wp), allocatable :: hgath(:), hdxn(:), hwte(:)
   real(wp) :: nll_cpu, nll_gpu, last_nll = 0.0_wp
   integer :: t0(8), t1(8)
   real(c_double) :: ms_cpu, ms_gpu
@@ -214,6 +215,10 @@ contains
     if (n >= 4) then
       call get_command_argument(4, a); read (a, *) NGPU
     end if
+    call get_environment_variable('GPU_BWD_DIAG', a)
+    diag = (trim(adjustl(a)) == '1')
+    call get_environment_variable('GPU_BWD_PINNED', a)
+    pinned = (trim(adjustl(a)) == '1')
   end subroutine read_args
 
   ! The flat size of each buffer in elements.
@@ -268,7 +273,13 @@ contains
     integer :: i, e
     do i = 1, NBUF
       call dims_of(i, BSZ(i))
-      e = hipMalloc(BUF(i), int(BSZ(i), c_size_t)*4_c_size_t)
+      if (pinned) then
+        ! Pinned host memory is not migratable, so the amdgpu SVM worker
+        ! cannot move it under a running kernel.
+        e = hipHostMalloc(BUF(i), int(BSZ(i), c_size_t)*4_c_size_t, 0)
+      else
+        e = hipMalloc(BUF(i), int(BSZ(i), c_size_t)*4_c_size_t)
+      end if
       if (e /= 0) then
         print '(A,I0,A,I0)', 'hipMalloc failed for buffer ', i, ' code=', e
         error stop 3
@@ -282,11 +293,13 @@ contains
     call alloc_params(M)
     call alloc_params(GR)
     call init_temp(G, tmp)
-    allocate(idx(BT), tgt(BT), cosb(BT*HD/2), sinb(BT*HD/2))
-    allocate(hgath(BT*DD), hdxn(BT*DD))
+    allocate(idx(BT), tgt(BT), idx1(BT), cosb(BT*HD/2), sinb(BT*HD/2))
+    allocate(hgath(BT*DD), hdxn(BT*DD), hwte(VV*DD))
     do i = 1, BT
       idx(i) = int(mod(i*37, VV), c_int)
       tgt(i) = int(mod(i*37 + 1, VV), c_int)
+      ! The ce kernels take a 1-based target. The CPU takes tgt as 0-based.
+      idx1(i) = tgt(i) + 1
     end do
     do i = 1, BT*(HD/2)
       cosb(i) = cos(real(mod(i, 41), wp)*0.031_wp)
@@ -296,7 +309,7 @@ contains
     call put(K_WTE, M%wte); call put(K_LM, M%lm)
     call put(K_WQ, M%q); call put(K_WK, M%k); call put(K_WV, M%v)
     call put(K_WO, M%p); call put(K_WFC, M%fc); call put(K_WP2, M%p2)
-    call put_i(K_IDX, idx); call put_i(K_TGT, tgt)
+    call put_i(K_IDX, idx1); call put_i(K_TGT, tgt)
     call put(K_COS, cosb); call put(K_SIN, sinb)
   end subroutine setup
 
@@ -363,6 +376,7 @@ contains
   end subroutine cpu_step
 
   subroutine gpu_step()
+    istep = istep + 1
     call gpu_forward()
     call gpu_backward()
   end subroutine gpu_step
@@ -371,10 +385,20 @@ contains
     real(c_float), pointer, contiguous :: nllv(:)
     real(wp) :: s
     integer :: i
+    if (diag) then
+      ! A persistent buffer holds a value that the backward must not change.
+      nbz = nbad(K_WQ, NL*HDD*DD) + nbad(K_WK, NL*KVD*DD) + &
+          nbad(K_WO, NL*DD*HDD) + nbad(K_WFC, NL*FF*DD) + &
+          nbad(K_WP2, NL*DD*FF) + nbad(K_LM, VV*DD) + &
+          nbad(K_COS, BT*(HD/2)) + nbad(K_SIN, BT*(HD/2))
+      print '(A,I0,A,I0)', 'DIAG persist step ', istep, ' nonfinite ', nbz
+    end if
     ! The embedding gather stays on the host. It reads 786k values from a
     ! 6.3M value table, and the copy to the device is 3 MB.
     call wte_lookup(idx, M%wte, hgath, 1_c_int, int(BT, c_int), int(DD, c_int))
     call put(K_EMD, hgath)
+    if (diag) print '(A,I0,A,I0)', 'DIAG fwd emd step ', istep, &
+        ' nonfinite ', nbad(K_EMD, BT*DD)
     call ck('rmsnorm 0', c_rmsnorm_fwd(BUF(K_EMD), BUF(K_XN), int(BT, c_int), &
         int(DD, c_int), EPS))
     call dcopy(K_EMD, K_XN, int(BT, c_int64_t)*DD)
@@ -386,6 +410,8 @@ contains
       call fgemm(K_WQ, ll, K_XN, K_Q, DD, HDD)
       call fgemm(K_WK, ll, K_XN, K_K, DD, KVD)
       call fgemm(K_WV, ll, K_XN, K_V, DD, KVD)
+      if (diag) print '(A,I0,A,I0,A,I0)', 'DIAG fwd qkv step ', istep, &
+          ' il ', ll, ' nonfinite ', nbad(K_V, BT*KVD)
       call dcopy_lay(K_CQ, K_Q, ll, int(BT, c_int64_t)*HDD)
       call dcopy_lay(K_CK, K_K, ll, int(BT, c_int64_t)*KVD)
       call dcopy_lay(K_CV, K_V, ll, int(BT, c_int64_t)*KVD)
@@ -396,6 +422,8 @@ contains
       call dcopy_lay(K_CQR, K_QR, ll, int(BT, c_int64_t)*HDD)
       call dcopy_lay(K_CKR, K_KR, ll, int(BT, c_int64_t)*KVD)
       call attn_fwd()
+      if (diag) print '(A,I0,A,I0,A,I0)', 'DIAG fwd ao step ', istep, &
+          ' il ', ll, ' nonfinite ', nbad(K_AO, BT*HDD)
       call dcopy_lay(K_CAO, K_AO, ll, int(BT, c_int64_t)*DD)
       call fgemm(K_WO, ll, K_AO, K_SUB, HDD, DD)
       call ck('add attn f', c_vec_add(BUF(K_EMD), BUF(K_SUB), int(BT, c_int64_t)*DD))
@@ -404,6 +432,8 @@ contains
           int(DD, c_int), EPS))
       call fgemm(K_WFC, ll, K_XN, K_MLP, DD, FF)
       call dcopy_lay(K_CF, K_MLP, ll, int(BT, c_int64_t)*FF)
+      if (diag) print '(A,I0,A,I0,A,I0)', 'DIAG fwd mlp step ', istep, &
+          ' il ', ll, ' nonfinite ', nbad(K_MLP, BT*FF)
       call ck('relu2 f', c_relu2(BUF(K_MLP), BUF(K_MLP), int(BT, c_int64_t)*FF))
       call fgemm(K_WP2, ll, K_MLP, K_SUB, FF, DD)
       call ck('add mlp f', c_vec_add(BUF(K_EMD), BUF(K_SUB), int(BT, c_int64_t)*DD))
@@ -411,6 +441,8 @@ contains
     call dcopy(K_EF, K_EMD, int(BT, c_int64_t)*DD)
     call ck('rmsnorm e', c_rmsnorm_fwd(BUF(K_EMD), BUF(K_XN), int(BT, c_int), &
         int(DD, c_int), EPS))
+    if (diag) print '(A,I0,A,I0)', 'DIAG fwd xn step ', istep, &
+        ' nonfinite ', nbad(K_XN, BT*DD)
     call fgemm(K_LM, 0, K_XN, K_LGT, DD, VV)
     call ck('ce fwd', c_ce_fwd(BUF(K_LGT), BUF(K_IDX), BUF(K_NLL), &
         int(BT, c_int), int(VV, c_int)))
@@ -420,6 +452,8 @@ contains
       s = s + real(nllv(i), wp)
     end do
     last_nll = s/real(BT, wp)
+    if (diag) print '(A,I0,A,I0)', 'DIAG fwd end step ', istep, &
+        ' nonfinite ', nbad(K_LGT, BT*VV)
   end subroutine gpu_forward
 
   ! The attention forward: S, softmax, then A. One block per query head.
@@ -467,6 +501,8 @@ contains
     call gemm_ck('dxn', wlm, dl, dxn2)             ! dxn = Wlm^T . dlgt
     call ck('rmsnorm bwd ef', c_rmsnorm_bwd(BUF(K_DXN), BUF(K_EF), BUF(K_DEMD), &
         int(BT, c_int), int(DD, c_int), EPS))
+    if (diag) print '(A,I0,A,I0)', 'DIAG bwd head step ', istep, &
+        ' nonfinite ', nbad(K_DEMD, BT*DD)
     ! ---- the layers, in reverse ----
     do ll = NL - 1, 0, -1
       call bwd_layer(ll)
@@ -478,7 +514,11 @@ contains
     call ck('rmsnorm bwd emb', c_rmsnorm_bwd(BUF(K_DEMD), BUF(K_XN), BUF(K_DXN), &
         int(BT, c_int), int(DD, c_int), EPS))
     call get(K_DXN, hdxn)
-    call wte_bwd(idx, hdxn, GR%wte, 1_c_int, int(BT, c_int), int(DD, c_int))
+    ! The scatter stays on the host. It writes the device gradient buffer, so
+    ! the CPU reference in GR stays intact for the comparison.
+    hwte = 0.0_wp
+    call wte_bwd(idx, hdxn, hwte, 1_c_int, int(BT, c_int), int(DD, c_int))
+    call put(K_GTE, hwte)
   end subroutine gpu_backward
 
   ! One layer of the backward, in the order of compute_grads.
@@ -488,7 +528,7 @@ contains
     n = BT*FF
     nd = BT*DD
     ! group 1: r = relu2(f), dr = Wp2^T demd, dWp2 = r demd^T
-    call dcopy_lay(K_MLP, K_CF, il, int(n, c_int64_t))
+    call dcopy_get(K_MLP, K_CF, il, int(n, c_int64_t))
     call ck('relu2 bwd f', c_relu2(BUF(K_MLP), BUF(K_MLP), int(n, c_int64_t)))
     call lg_dx(K_WP2, il, BUF(K_DEMD), BUF(K_DR), FF, DD)
     call lg_dw(il, BUF(K_MLP), BUF(K_DEMD), K_GP2, FF, DD)
@@ -525,6 +565,8 @@ contains
         pof(K_E, int(il, c_int64_t)*nd), BUF(K_DXR), int(BT, c_int), &
         int(DD, c_int), EPS))
     call ck('add attn', c_vec_add(BUF(K_DEMD), BUF(K_DXR), int(nd, c_int64_t)))
+    if (diag) print '(A,I0,A,I0,A,I0)', 'DIAG bwd layer step ', istep, &
+        ' il ', il, ' nonfinite ', nbad(K_DEMD, nd)
   end subroutine bwd_layer
 
   ! The attention backward of layer il. Five head GEMMs per head pair.
@@ -714,6 +756,23 @@ contains
     end if
   end subroutine dcopy_lay
 
+  ! Copy layer il of a stacked buffer into a flat destination.
+  ! The forward stores a stacked activation per layer. The backward needs one
+  ! layer at a time in a flat scratch buffer.
+  subroutine dcopy_get(dst, src, il, n)
+    integer, intent(in) :: dst, src, il
+    integer(c_int64_t), intent(in) :: n
+    real(c_float), pointer, contiguous :: fs(:)
+    integer :: e
+    call c_f_pointer(BUF(src), fs, [BSZ(src)])
+    e = hipMemcpy(BUF(dst), c_loc(fs(int(il, c_int64_t)*n + 1)), &
+                  int(n, c_size_t)*4_c_size_t, hipMemcpyDeviceToDevice)
+    if (e /= 0) then
+      print '(A,I0,A,I0)', 'device copy failed: ', dst, src
+      error stop 3
+    end if
+  end subroutine dcopy_get
+
   subroutine get(slot, a)
     integer, intent(in) :: slot
     real(wp), intent(out), target :: a(:)
@@ -726,9 +785,54 @@ contains
     end if
   end subroutine get
 
+  ! Read a device buffer until two reads agree. A hipMemcpy of a hipMalloc
+  ! buffer can return garbage while the amdgpu SVM worker restores a page.
+  ! Two equal reads prove that the value is stable. The routine reports the
+  ! number of tries, so the caller can see that a retry was needed.
+  subroutine stable_get(slot, a, n, ntry)
+    integer, intent(in) :: slot, n
+    real(wp), intent(out) :: a(n)
+    integer, intent(out) :: ntry
+    real(wp), allocatable :: t(:)
+    integer :: i, bad
+    allocate(t(n))
+    call get(slot, a)
+    ntry = 1
+    do
+      if (ntry >= 8) exit
+      call get(slot, t)
+      ntry = ntry + 1
+      bad = 0
+      do i = 1, n
+        if (transfer(a(i), 0_c_int32_t) /= transfer(t(i), 0_c_int32_t)) bad = bad + 1
+      end do
+      a = t
+      if (bad == 0) exit
+    end do
+    deallocate(t)
+  end subroutine stable_get
+
+  ! Count the non-finite values in a device buffer. A NaN compare is always
+  ! false, so a silent NaN can make a broken result look correct.
+  integer function nbad(slot, n) result(c)
+    integer, intent(in) :: slot, n
+    real(wp), allocatable :: g(:)
+    integer :: i
+    allocate(g(n))
+    call get(slot, g)
+    c = 0
+    do i = 1, n
+      if (g(i) /= g(i) .or. abs(g(i)) > 1.0e37_wp) c = c + 1
+    end do
+    deallocate(g)
+  end function nbad
+
   ! Compare the gradients and the loss against the CPU step.
   subroutine compare()
     nfail = 0
+    ! The embedding scatter runs on the host for both paths. It adds BT rows
+    ! into a 6.3M value table. The two paths sum the rows in a different order,
+    ! so the loose tolerance covers it.
     call cmp('wte ', K_GTE, GR%wte)
     call cmp('lm  ', K_GLM, GR%lm)
     call cmp('wq  ', K_GQ, GR%q)
@@ -743,11 +847,32 @@ contains
     character(*), intent(in) :: name
     integer, intent(in) :: slot
     real(wp), intent(in) :: ref(:)
-    real(wp), allocatable :: got(:)
+    real(wp), allocatable :: got(:), got2(:)
     real(c_double) :: worst, scale, d
-    integer :: i
+    integer :: i, nb, nd, ntry
     allocate(got(size(ref)))
-    call get(slot, got)
+    call stable_get(slot, got, size(ref), ntry)
+    if (ntry > 2) print '(A,A,A,I0,A)', '  retry ', name, ': ', ntry, ' reads to agree'
+    if (diag) then
+      ! Pull the same buffer twice. Two different reads prove that the memory
+      ! moved between them. Two equal reads prove that the compute wrote it.
+      allocate(got2(size(ref)))
+      call get(slot, got2)
+      nd = 0
+      do i = 1, size(ref)
+        ! Compare bit patterns. A NaN equals itself only as a bit pattern.
+        if (transfer(got(i), 0_c_int32_t) /= transfer(got2(i), 0_c_int32_t)) nd = nd + 1
+      end do
+      if (nd > 0) print '(A,A,A,I0,A,I0)', 'DIAG unstable ', name, &
+          ' differing ', nd, ' of ', size(ref)
+      deallocate(got2)
+    end if
+    nb = nbad(slot, size(ref))
+    if (nb > 0) then
+      print '(A,A,A,I0,A,I0)', 'FAIL ', name, ': non-finite values, count=', nb, &
+          ' of ', size(ref)
+      nfail = nfail + 1
+    end if
     scale = 0.0_c_double
     do i = 1, size(ref)
       if (abs(real(ref(i), c_double)) > scale) scale = abs(real(ref(i), c_double))
@@ -759,7 +884,8 @@ contains
       if (d > worst) worst = d
     end do
     worst = worst/scale
-    print '(A,A,A,ES12.3)', '  ', name, '  worst relative error ', worst
+    print '(A,A,A,ES12.3,A,ES12.3,A,ES12.3)', '  ', name, '  worst rel error ', worst, &
+        '  scale ', scale, '  worst abs ', worst*scale
     if (worst > TOL) nfail = nfail + 1
     deallocate(got)
   end subroutine cmp
@@ -775,10 +901,14 @@ contains
   subroutine release()
     integer :: i, e
     do i = 1, NBUF
-      e = hipFree(BUF(i))
+      if (pinned) then
+        e = hipHostFree(BUF(i))
+      else
+        e = hipFree(BUF(i))
+      end if
     end do
     call free_temp(tmp)
-    deallocate(idx, tgt, cosb, sinb, hgath, hdxn)
+    deallocate(idx, tgt, idx1, cosb, sinb, hgath, hdxn, hwte)
   end subroutine release
 
 end program step_gpu

@@ -39,3 +39,27 @@ before the relu_l1 argument sets relu to true.
 Command: src/build/gfortran_22BAD538E2B44D12/test/test_kernels
 Binary mtime: 2026-09-21 17:06:17. Full output: gpu/gate_test_kernels_full.txt
 That binary prints the same 0.104E+01 and skips the same cross-check.
+
+## Re-verification on 2026-09-27
+
+The tree no longer builds whole. Another agent split the repl into
+src/lib/repl, and src/app/repl.f90 now fails: ambiguous sp from use
+repl_engine. That app is not ours.
+
+A fresh build was made in a scratch copy of src with app removed. The job is
+gpu/gate_full_copy.sbatch. The build dir is scratch, so src/build stays
+untouched. The copy used fortran_attn.f90 hash a2305a57.
+
+The fresh test_kernels reports zero failures and prints the same L1 block:
+
+    worst |dL/dq - dq| =  0.155E-04
+    worst |dL/dk - dk| =  0.178E-04
+    worst |dL/dv - dv| =  0.820E-05
+    |bwd blas - bwd naive| = 0.104E+01
+    (cross-check saltado: os dois divergem >2e-3 em l1, e a FD nao resolve)
+
+The three finite difference lines are the sgemm path. The last line is the
+gate number. It repeats the old value on the current module.
+
+The same copy suite reports 13 failures in test_st_ckpt about energy card
+fields. Only the real tree can attribute those. They are not L1.

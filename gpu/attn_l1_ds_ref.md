@@ -65,9 +65,8 @@ The dS alone tells the same story. The naive L1 dS sits 4.3e-7 to 1.4e-5
 from the double precision dS. The naive relu/T dS sits 7.6 to 11.9 away.
 
 The gate binary reports one more number. For its L1 call it prints
-|bwd blas - bwd naive| = 1.04. A fresh build from the current source prints
-the same number, and the whole suite stays green. The raw output is in
-gpu/gate_l1_divergence.txt.
+|bwd blas - bwd naive| = 1.04. A fresh build printed the same number, and the
+suite was green on that tree. The raw output is in gpu/gate_l1_divergence.txt.
 
 ## The verdict
 
@@ -108,13 +107,38 @@ it to 5.3e-5. The small cases accept any step from 1e-4 to 1e-7.
 This whole instrument is a CPU check. It runs no GPU work. It links no
 rocBLAS. It only needs gfortran and openblas.
 
+## Re-verification on the current module
+
+The first run used fortran_attn.f90 hash 7fece64c. Another agent then edited
+that file. The edit adds contiguous dummies and OpenMP row loops. It does not
+change the L1 dS arithmetic. The new hash is a2305a57. The old logs stay as
+gpu/attn_l1_ds_ref_7fece64c.log and gpu/attn_l1_ds_ref_7fece64c_fastmath.log.
+
+The job was re-run on the new hash. Each new log is byte identical to the old
+one, except the hash line. Every error figure repeats. The verdict holds on the
+current module.
+
+The whole tree does not build now. src/app/repl.f90 fails with an ambiguous sp
+from use repl_engine. Another agent split the repl into src/lib/repl. That file
+is not ours. The gate was therefore rebuilt in a scratch copy of src with app
+removed. See gpu/gate_full_copy.sbatch and gpu/gate_full_copy.log.
+
+The fresh test_kernels reports zero failures. It prints
+|bwd blas - bwd naive| = 1.04 and skips the cross-check. Its L1 finite
+difference lines repeat the old figures: dq 1.55e-5, dk 1.78e-5, dv 8.20e-6.
+So the gate number still comes from the omitted relu_l1 argument.
+
+The copy suite also reports 13 failures in test_st_ckpt. They concern energy
+card fields, and only the real tree can attribute them. They are not L1.
+
 ## The record
 
 The debug registry at debug/registry.jsonl now holds this resolution.
 
-    hyp_60afbf  refuted    belief 0.02  the naive path is not the defect
-    hyp_70d298  refuted    belief 0.05  the cross-check is the wrong instrument here
+    hyp_60afbf  refuted    belief 0.01  the naive path is not the defect
+    hyp_70d298  refuted    belief 0.02  the cross-check is the wrong instrument here
     hyp_7f7451  supported  belief 0.97  the gate call omits relu_l1
 
 The evidence for each one names gpu/attn_l1_ds_ref.log and
-src/test/test_kernels.f90:1205.
+src/test/test_kernels.f90:1205. The re-verification evidence names the module
+hash a2305a57 and gpu/gate_full_copy.log.

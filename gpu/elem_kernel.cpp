@@ -121,6 +121,10 @@ __global__ void ce_bwd_kernel(const float* __restrict__ logits,
   }
   float inv = 1.0f / sh[0];
   for (int j = t; j < V; j += n) dr[j] = __expf(lr[j] - m) * inv * scale;
+  // The one-hot write must wait for every thread to finish its write.
+  // Without the barrier thread 0 can subtract scale first, and the owner of
+  // that element then overwrites it. The target gradient would vanish.
+  __syncthreads();
   if (t == 0) dr[targets[row] - 1] -= scale;
 }
 
