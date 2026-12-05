@@ -36,7 +36,7 @@ import re
 import sys
 
 PG_DIR = os.path.expanduser("~/.cache/autoresearch/prose_pg/cache/epub")
-PG_META = os.path.expanduser("~/.cache/autoresearch/prose_pg/manifest.tsv")
+PG_META = os.path.expanduser("~/.cache/autoresearch/prose_pg/pg_pt_meta.tsv")
 MEC_TXT = os.path.expanduser("~/.cache/autoresearch/mec_machado/txt")
 MEC_MAN = os.path.expanduser("~/.cache/autoresearch/mec_machado/manifest.tsv")
 

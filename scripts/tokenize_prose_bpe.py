@@ -28,8 +28,10 @@ from eval_driver import load_enc  # noqa: E402
 
 BOS = 8188  # mesma convenção das fases 1-4 (e do tokenize_corpus.py)
 SRC = os.path.expanduser("~/.cache/autoresearch/prose/prose_all.txt")
-NVAL_ROWS = 4950  # as últimas linhas do arquivo são os livros held-out
-N_TRAIN = 59385
+# Defaults: o packer escreve 61,110 linhas de treino (seed 20260910) + 5,292 de
+# val. Passar --n-train/--n-val quando o corpus mudar de tamanho.
+N_TRAIN_DEFAULT = 61110
+N_VAL_DEFAULT = 5292
 
 
 def decode_bytes_ids(ids):
@@ -76,6 +78,8 @@ def main():
     ap.add_argument("--out", default=os.path.expanduser("~/.cache/autoresearch/prose/prose_bpe_all.txt"))
     ap.add_argument("--val-out", default=os.path.expanduser("~/.cache/autoresearch/prose/prose_bpe_val.txt"))
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--n-train", type=int, default=N_TRAIN_DEFAULT)
+    ap.add_argument("--n-val", type=int, default=N_VAL_DEFAULT)
     args = ap.parse_args()
 
     enc = load_enc()
@@ -107,7 +111,7 @@ def main():
             byt_out += len(text.encode("utf-8"))
             out = f"{BOS} " + " ".join(map(str, bpe)) + "\n"
             fout.write(out)
-            if rows >= N_TRAIN:
+            if rows >= args.n_train:
                 val_lines.append(out)
             rows += 1
             if rows % 5000 == 0:
@@ -115,7 +119,7 @@ def main():
 
     if val_lines and not args.limit:
         with open(args.val_out, "w") as fv:
-            fv.writelines(val_lines[:NVAL_ROWS])
+            fv.writelines(val_lines[:args.n_val])
 
     dt = time.time() - t0
     print(f"\nlinhas: {rows}   tempo: {dt:.0f}s")
