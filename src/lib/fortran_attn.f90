@@ -275,6 +275,9 @@ contains
     integer(c_int64_t) :: m, n, kk, lda, ldb, ldc
     real(wp) :: scale, mx, sm, inv, cp
     logical :: relu_a, l1_a
+    ! sc holds one softmax row. The row stays in a local buffer, so S is read
+    ! once and written once. cval is the capped score.
+    real(wp) :: sc(T), cval
 
     relu_a = .false.
     if (present(relu_attn)) relu_a = relu_attn
@@ -307,7 +310,7 @@ contains
         ! por isso sao private.
         call ap_go()
         npos = 0
-        !$omp parallel do private(jj, mx, sm, inv) reduction(+:npos)
+        !$omp parallel do private(jj, mx, sm, inv, cval, sc) reduction(+:npos)
         do ii = 1, T
           mx = -huge(1.0_wp)
           do jj = 1, ii
@@ -316,14 +319,16 @@ contains
               if (S((ii-1)*T + jj) > 0.0_wp) npos = npos + 1
             end if
             ! cap before the mask: a masked position must not reach the softmax
-            S((ii-1)*T + jj) = fast_softcap(S((ii-1)*T + jj), cp)
+            cval = S((ii-1)*T + jj)
+            if (cp > 0.0_wp) cval = fast_softcap(cval, cp)
+            sc(jj) = cval
             ! ReLU-attention: relu(S)/T. Normaliza por T (a sequencia inteira),
             ! igual ao par naive e ao backward. O FD foi quem expos a
             ! inconsistencia quando forward e backward discordavam.
             if (relu_a) then
-              if (S((ii-1)*T + jj) < 0.0_wp) S((ii-1)*T + jj) = 0.0_wp
+              if (sc(jj) < 0.0_wp) sc(jj) = 0.0_wp
             else
-              if (S((ii-1)*T + jj) > mx) mx = S((ii-1)*T + jj)
+              if (sc(jj) > mx) mx = sc(jj)
             end if
           end do
           if (relu_a) then
@@ -332,7 +337,7 @@ contains
               ! negativa) da' linha nula, e nao inf ou NaN.
               sm = 0.0_wp
               do jj = 1, ii
-                sm = sm + S((ii-1)*T + jj)
+                sm = sm + sc(jj)
               end do
               if (sm > 0.0_wp) then
                 inv = 1.0_wp / sm
@@ -345,13 +350,13 @@ contains
           else
           sm = 0.0_wp
           do jj = 1, ii
-            S((ii-1)*T + jj) = exp(S((ii-1)*T + jj) - mx)
-            sm = sm + S((ii-1)*T + jj)
+            sc(jj) = exp(sc(jj) - mx)
+            sm = sm + sc(jj)
           end do
           inv = 1.0_wp / sm
           end if
           do jj = 1, ii
-            S((ii-1)*T + jj) = S((ii-1)*T + jj) * inv
+            S((ii-1)*T + jj) = sc(jj) * inv
           end do
           do jj = ii + 1, T
             S((ii-1)*T + jj) = 0.0_wp
@@ -809,6 +814,9 @@ contains
     integer :: ia, kb, ib, ii, jj
     integer(c_int64_t) :: m, n, kk, lda, ldb, ldc
     real(wp) :: scale, mx, sm, inv, rowsum, cp
+    ! sc holds one softmax row. cval is the capped score. The row stays local,
+    ! so SP is read once and written once. dSbuf keeps the signed capped score.
+    real(wp) :: sc(TT), cval
     logical :: relu_a, l1_a
 
     relu_a = .false.
@@ -855,28 +863,31 @@ contains
           call ap_go()
           ! Paralelo sobre as linhas, como no forward: a linha ii escreve so' a
           ! linha ii de SP, e mx, sm e inv sao de cada linha.
-          !$omp parallel do private(jj, mx, sm, inv)
+          !$omp parallel do private(jj, mx, sm, inv, cval, sc)
           do ii = 1, TT
             mx = -huge(1.0_wp)
             do jj = 1, ii
               ! cap before the mask: a masked position must not reach the softmax
-              SP((ii-1)*TT + jj) = fast_softcap(SP((ii-1)*TT + jj), cp)
+              cval = SP((ii-1)*TT + jj)
+              if (cp > 0.0_wp) cval = fast_softcap(cval, cp)
               ! dSbuf guarda a score ASSINADA: o bloco de dS le' dali a mascara do
               ! relu (e, no caminho softmax, a derivada do cap). Guardar depois do
               ! clamp perderia o sinal e o dv sairia errado -- foi o que o
               ! cross-check pegou.
-              dSbuf((ii-1)*TT + jj) = SP((ii-1)*TT + jj)   ! kept for the derivative
+              dSbuf((ii-1)*TT + jj) = cval   ! kept for the derivative
               if (relu_a) then
-                if (SP((ii-1)*TT + jj) < 0.0_wp) SP((ii-1)*TT + jj) = 0.0_wp
+                if (cval < 0.0_wp) cval = 0.0_wp
+                sc(jj) = cval
               else
-                if (SP((ii-1)*TT + jj) > mx) mx = SP((ii-1)*TT + jj)
+                sc(jj) = cval
+                if (cval > mx) mx = cval
               end if
             end do
             if (relu_a) then
               if (l1_a) then
                 sm = 0.0_wp
                 do jj = 1, ii
-                  sm = sm + SP((ii-1)*TT + jj)
+                  sm = sm + sc(jj)
                 end do
                 if (sm > 0.0_wp) then
                   inv = 1.0_wp/sm
@@ -889,13 +900,13 @@ contains
             else
             sm = 0.0_wp
             do jj = 1, ii
-              SP((ii-1)*TT + jj) = exp(SP((ii-1)*TT + jj) - mx)
-              sm = sm + SP((ii-1)*TT + jj)
+              sc(jj) = exp(sc(jj) - mx)
+              sm = sm + sc(jj)
             end do
             inv = 1.0_wp/sm
             end if
             do jj = 1, ii
-              SP((ii-1)*TT + jj) = SP((ii-1)*TT + jj)*inv
+              SP((ii-1)*TT + jj) = sc(jj)*inv
             end do
             do jj = ii + 1, TT
               SP((ii-1)*TT + jj) = 0.0_wp
@@ -964,11 +975,20 @@ contains
               do jj = 1, ii
                 rowsum = rowsum + SP((ii-1)*TT + jj)*dPbuf((ii-1)*TT + jj)
               end do
-              do jj = 1, ii
-                dSbuf((ii-1)*TT + jj) = SP((ii-1)*TT + jj) &
-                    * (dPbuf((ii-1)*TT + jj) - rowsum) &
-                    * fast_softcap_deriv(dSbuf((ii-1)*TT + jj), cp)
-              end do
+              ! The cap derivative is 1 when cap <= 0. Branch outside the loop,
+              ! so the common no-cap run skips one function call per element.
+              if (cp > 0.0_wp) then
+                do jj = 1, ii
+                  dSbuf((ii-1)*TT + jj) = SP((ii-1)*TT + jj) &
+                      * (dPbuf((ii-1)*TT + jj) - rowsum) &
+                      * fast_softcap_deriv(dSbuf((ii-1)*TT + jj), cp)
+                end do
+              else
+                do jj = 1, ii
+                  dSbuf((ii-1)*TT + jj) = SP((ii-1)*TT + jj) &
+                      * (dPbuf((ii-1)*TT + jj) - rowsum)
+                end do
+              end if
             end if
             do jj = ii + 1, TT
               dSbuf((ii-1)*TT + jj) = 0.0_wp

@@ -17,7 +17,7 @@ set -eu
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 [ "$#" -ge 6 ] || { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 D=$1; H=$2; KV=$3; L=$4; V=$5; C=$6
-BD=${7:-/tmp/build_gpu_d${1}_h${2}_kv${3}_l${4}_v${5}_c${6}}
+BD=${7:-$HOME/.cache/autoresearch/build/build_gpu_d${1}_h${2}_kv${3}_l${4}_v${5}_c${6}}
 TAG="arch_d${D}_h${H}_kv${KV}_l${L}_v${V}_c${C}"
 
 RB=$(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | grep rocblas | head -1)

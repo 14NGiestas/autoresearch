@@ -25,8 +25,8 @@ Controle: mesmo K, tau = R*tau (uma rodada so) = tau=infinito, ja medido.
 
 Uso:
   scripts/fedavg_rounds.py --k 4 --tau 488 --rounds 4 --lr 6e-4 \
-      --init /tmp/mix/init3m --rows /tmp/mix/rows_f0.npy --out /tmp/fed/p488 \
-      [--anneal] [--eval-holdout /tmp/mix/rows_holdout.npy]
+      --init ~/.cache/autoresearch/mix/init3m --rows ~/.cache/autoresearch/mix/rows_f0.npy \
+      --out ~/.cache/autoresearch/fed/p488 [--anneal] [--eval-holdout ~/.cache/autoresearch/mix/rows_holdout.npy]
 """
 import argparse
 import glob
@@ -150,6 +150,21 @@ def outer_step(prev, avg, u, lr, mu):
     return out, unew
 
 
+def pool_count(path):
+    """Number of rows in the rows file, read from the file itself.
+
+    The .npy case reads the shape with a memory map, so a 4 GB tiled pool costs
+    nothing. The text case counts lines. This is the only trustworthy place to
+    learn how many rows the trainer will see: a hand-written constant next to
+    the job goes stale and misleads. script/tile_rows.py --count-only does the
+    same for a .npy.
+    """
+    if path.endswith(".npy"):
+        return int(np.load(path, mmap_mode="r").shape[0])
+    with open(path) as f:
+        return sum(1 for line in f if line.strip())
+
+
 def bpb_of(evfile, rows):
     tb = np.array([int(x) for x in open(os.path.expanduser(
         "~/.cache/autoresearch/tok_tables/token_bytes.txt"))])
@@ -176,9 +191,9 @@ def main():
     ap.add_argument("--tau", type=int, default=488)
     ap.add_argument("--rounds", type=int, default=4)
     ap.add_argument("--lr", type=float, default=6e-4)
-    ap.add_argument("--init", default="/tmp/mix/init3m")
-    ap.add_argument("--rows", default="/tmp/mix/rows_f0.npy")
-    ap.add_argument("--holdout", default="/tmp/mix/rows_holdout.npy")
+    ap.add_argument("--init", default=os.path.expanduser("~/.cache/autoresearch/mix/init3m"))
+    ap.add_argument("--rows", default=os.path.expanduser("~/.cache/autoresearch/mix/rows_f0.npy"))
+    ap.add_argument("--holdout", default=os.path.expanduser("~/.cache/autoresearch/mix/rows_holdout.npy"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--build-dir", default=None,
                     help="dir dos binarios (default src/build, o historico). Com "
@@ -209,6 +224,9 @@ def main():
     ap.add_argument("--threads", type=int, default=8,
                     help="threads de cada worker (OMP/BLAS). O default 8 e' o dos "
                          "runs registados; baixe para dividir a maquina.")
+    ap.add_argument("--preflight-only", action="store_true",
+                    help="confere a janela e o pool e sai, sem treinar. Serve para "
+                         "descobrir o --times do tiling antes de enfileirar.")
     a = ap.parse_args()
 
     # Disk gate. A run of 16 rounds with 4 workers writes about 64 GB. Stop
@@ -236,6 +254,7 @@ def main():
     env = dict(os.environ, OMP_NUM_THREADS=str(a.threads),
                OPENBLAS_NUM_THREADS=str(a.threads), OMP_DYNAMIC="FALSE")
     slice_sz = NFULL // a.k
+    pool_rows = pool_count(a.rows)
     if a.regime == "parallel":
         # Data-parallel: todos veem o MESMO pool (7812 linhas, mesma distribuicao),
         # cada worker com fase diferente -> dentro de uma rodada os K lotes sao
@@ -256,6 +275,31 @@ def main():
     else:
         nt_k, st_k = slice_sz, lambda k: k * slice_sz
     total = a.k * a.rounds * a.tau
+    # PREFLIGHT da janela. O train_run le [start_row, start_row + ntrain). Com
+    # regime federated o start avanca r*tau a cada rodada, entao a janela maxima e'
+    # max_k(st_k(k)) + (R-1)*tau + nt_k. O pool tem de cobrir isso. Os runs
+    # registados worked porque o pool e' muito maior que o nfull, mas um pool
+    # TILED com nfull = pool faz a janela sair do fim, e o train_run morre a meio
+    # (foi o que aconteceu no job de calibracao, na 9a rodada). Aqui falamos
+    # ANTES, com os numeros, em vez de deixar o binario morrer. Ver pool_count.
+    if a.regime == "federated":
+        max_start = max(st_k(k) for k in range(a.k)) + (a.rounds - 1) * a.tau
+        need = max_start + nt_k
+        print(f"  pool tem {pool_rows} linhas; janela federated precisa de {need} "
+              f"(max start_row {max_start} + ntrain {nt_k})", flush=True)
+        if need > pool_rows:
+            sys.exit(
+                "PREFLIGHT: a janela sai do pool. start_row max = %d, ntrain = %d, "
+                "precisa de %d linhas e o pool tem %d.\n"
+                "  O nfull e' a regiao LOGICA de treino (use 7812 para casar com "
+                "os runs registados), e o POOL tem de ser tiled ate cobrir a janela.\n"
+                "  Com K=%d e R=%d rodadas, tile o ficheiro para pelo menos %d linhas "
+                "(tile_rows.py --times N). Nao ponha nfull = pool: isso engole o "
+                "slice e faz a janela sair do fim."
+                % (max_start, nt_k, need, pool_rows, a.k, a.rounds, need))
+    if a.preflight_only:
+        print(f"PREFLIGHT OK: {need} <= {pool_rows}", flush=True)
+        return
     print(f"K={a.k} tau={a.tau} R={a.rounds} lr={a.lr:g} anneal={a.anneal} "
           f"regime={a.regime}", flush=True)
     print(f"  passos/worker={a.rounds*a.tau} (wall-clock)  compute={total} passos", flush=True)

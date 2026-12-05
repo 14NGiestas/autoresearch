@@ -196,6 +196,14 @@ contains
     integer, intent(in) :: bytes(:), n, pos
     integer, intent(out) :: cp, nb
     integer :: b0, b1, b2, b3
+    ! Guarda de entrada. Sem ela, um pos fora de [1,n] le bytes(0) ou bytes(n+1) e
+    ! da SIGSEGV. Os ramos abaixo testam pos+k <= n, mas isso so protege as
+    ! leitagens seguintes: a primeira, b0 = bytes(pos), ficava sem proteccao.
+    ! O prompt do repl com acento chegou aqui e matou o processo.
+    if (pos < 1 .or. pos > n) then
+      cp = 10; nb = 0
+      return
+    end if
     b0 = bytes(pos)
     if (b0 < 128) then
       cp = b0; nb = 1

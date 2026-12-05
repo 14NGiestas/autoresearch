@@ -14,9 +14,9 @@
 #
 # Uso:
 #   bin/build_arch D HEADS KV LAYERS VOCAB CTX [BUILD_DIR] [--release]
-#   bin/build_arch 96 6 2 12 8192 1024 /tmp/b96
+#   bin/build_arch 96 6 2 12 8192 1024 ~/.cache/autoresearch/build/b96
 #
-# Nada aqui toca src/build/: o BUILD_DIR e' seu (default /tmp/build_arch_<arch>).
+# Nada aqui toca src/build/: o BUILD_DIR e' seu (default ~/.cache/autoresearch/build/build_arch_<tag>).
 set -eu
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -25,7 +25,7 @@ if [ $# -lt 6 ]; then
   exit 2
 fi
 D=$1; H=$2; KV=$3; L=$4; V=$5; C=$6
-BD=${7:-/tmp/build_arch_d${1}_h${2}_kv${3}_l${4}_v${5}_c${6}}
+BD=${7:-$HOME/.cache/autoresearch/build/build_arch_d${1}_h${2}_kv${3}_l${4}_v${5}_c${6}}
 REL=""
 [ "${8:-}" = "--release" ] && REL="--profile release"
 # OTIMIZACAO. Medido em 2026-09-20 (bench_attn_split, mesmo binario): 10,8 ms com o
@@ -41,7 +41,7 @@ OPT="${OPT:--O2}"
 OPTFLAG="--flag '$OPT'"
 
 case "$BD" in
-  */src/build/*|src/build/*) echo "build_arch: recuse --build-dir dentro de src/build (arvore viva dos jobs)"; exit 2 ;;
+  */src/build/*|src/build/*) echo "build_arch: recuse --build-dir dentro de src/build (arvore de build local gitignored)"; exit 2 ;;
 esac
 
 # Caminho declarativo (preferido): a arch esta declarada em src/fpm.toml como

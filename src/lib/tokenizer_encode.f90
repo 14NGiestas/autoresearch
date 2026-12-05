@@ -376,8 +376,11 @@ contains
       else if (cp < 256) then
         m = m + 1; tmp(m) = 256 + cp
       else
-        do k = 1, nb
-          m = m + 1; tmp(m) = 256 + bytes(pos + k - 1)
+        ! pos ja avancou nb bytes ao devolver de codepoint_at. Um byte atrasado
+        ! le bytes(pos+1..) e o prompt com acento, que tem nb maior que 1, sai
+        ! do fim do array e da um SIGSEGV no tokenizer.
+        do k = 0, nb - 1
+          m = m + 1; tmp(m) = 256 + bytes(pos - nb + k)
         end do
       end if
       pos = pos + nb

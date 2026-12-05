@@ -7,9 +7,9 @@
 
 Sources (see scripts/fetch_mec_machado.py for the MEC side, and the PG catalog
 CSV for the Gutenberg side):
-  * Project Gutenberg: /tmp/pg_pt_raw/cache/epub/<id>/pg<id>.txt  (645 books,
+  * Project Gutenberg: ~/.cache/autoresearch/prose_pg/cache/epub/<id>/pg<id>.txt  (645 books,
     every Portuguese title in PG; ~60 are Brazilian by author/subject)
-  * MEC/FNE "Obra Completa de Machado de Assis": /tmp/mec_machado/txt/*.txt
+  * MEC/FNE "Obra Completa de Machado de Assis": ~/.cache/autoresearch/mec_machado/txt/*.txt
     (71 books, PDF->pdftotext, canonical modern orthography)
 
 Cleaning rules, and why each exists:
@@ -23,7 +23,7 @@ Cleaning rules, and why each exists:
     assigned to val by a stable hash of their source id, and everything is
     emitted as one JSON object per book so the packer can keep them apart.
 
-Output (under OUT, default /tmp/prose):
+Output (under OUT, default ~/.cache/autoresearch/prose):
   prose_train.jsonl / prose_val.jsonl   one {"text", "meta"} per line
   manifest.tsv                          id, source, tag, split, bytes, sha256, title
 Usage: prepare_prose.py [OUT] [--val-frac 0.1]
@@ -35,10 +35,10 @@ import os
 import re
 import sys
 
-PG_DIR = "/tmp/pg_pt_raw/cache/epub"
-PG_META = "/tmp/pg_pt_meta.tsv"
-MEC_TXT = "/tmp/mec_machado/txt"
-MEC_MAN = "/tmp/mec_machado/manifest.tsv"
+PG_DIR = os.path.expanduser("~/.cache/autoresearch/prose_pg/cache/epub")
+PG_META = os.path.expanduser("~/.cache/autoresearch/prose_pg/manifest.tsv")
+MEC_TXT = os.path.expanduser("~/.cache/autoresearch/mec_machado/txt")
+MEC_MAN = os.path.expanduser("~/.cache/autoresearch/mec_machado/manifest.tsv")
 
 START_RE = re.compile(r"\*\*\*\s*START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK.*?\*\*\*", re.I)
 END_RE = re.compile(r"\*\*\*\s*END OF (?:THE|THIS) PROJECT GUTENBERG EBOOK.*?\*\*\*", re.I)
@@ -139,7 +139,7 @@ def read_mec_man():
 
 
 def main():
-    out = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else "/tmp/prose"
+    out = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else os.path.expanduser("~/.cache/autoresearch/prose")
     val_frac = 0.1
     if "--val-frac" in sys.argv:
         val_frac = float(sys.argv[sys.argv.index("--val-frac") + 1])

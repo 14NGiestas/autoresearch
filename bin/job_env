@@ -58,13 +58,14 @@ if [ -n "$WANT" ]; then
   fi
 fi
 
-# 0. ARVORE PROIBIDA. A regra 1 do AGENTS.md: nunca escrever em src/build nem em
-# energy-fortran/build. Aqueles binarios sao dependencia de jobs agendados, e o
-# caminho e' resolvido so' no momento da execucao. Construir la' mata job na fila.
+# 0. ARVORE PROIBIDA. Jobs nao constroem em src/build nem em energy-fortran/build:
+# src/build e' a arvore de build local do REPL/test local, gitignored, e jobs
+# resolvem o binario pelo caminho do build dir dedicado. Commitar binario la'
+# nao e' contrato de job.
 case "$BD" in
   src/build*|*/src/build*|energy-fortran/build*|*/energy-fortran/build*)
     echo "RECUSO: $BD esta' na arvore PROIBIDA (AGENTS.md regra 1)."
-    echo "  Escolha outro build dir, por exemplo /tmp/<seu_nome>/bd."
+    echo "  Escolha outro build dir, por exemplo $HOME/.cache/autoresearch/build/<seu_nome>."
     exit 4;;
 esac
 

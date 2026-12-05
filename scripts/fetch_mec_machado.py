@@ -21,7 +21,7 @@ URL, sha256 and byte size goes into manifest.tsv, so the corpus is auditable
 and reproducible. Politeness: one request per second, browser User-Agent, a
 small static collection (~8 category pages + ~60 PDFs) — never a crawl.
 
-Usage: fetch_mec_machado.py [OUT_DIR]     # default /tmp/mec_machado
+Usage: fetch_mec_machado.py [OUT_DIR]     # default ~/.cache/autoresearch/mec_machado
 Outputs: OUT/pdf/*.pdf, OUT/txt/*.txt (pdftotext -enc UTF-8), OUT/manifest.tsv
 """
 
@@ -47,7 +47,7 @@ def get(url):
 
 
 def main():
-    out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/mec_machado"
+    out = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/.cache/autoresearch/mec_machado")
     pdfd = os.path.join(out, "pdf")
     txtd = os.path.join(out, "txt")
     os.makedirs(pdfd, exist_ok=True)

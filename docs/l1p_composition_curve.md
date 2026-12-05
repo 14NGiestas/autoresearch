@@ -134,11 +134,27 @@ Budget B, fixed total compute of 7808 worker steps, so the wall-clock is C/K:
 | k4_s1952 | 4 | 16 | 1952 | 2.37462 | -0.08833 |
 | k8_c7808 | 8 | 8 | 976 | 2.56684 | +0.10389 |
 
-Budget B is the axis the records never had. The tax falls to K=4 and then
-reverses at K=8, where four workers are worse than one machine. The cause is
-visible in the table: at fixed compute the number of rounds is 7808/(K*tau), so
-K=8 gives each worker only 976 steps. The composition gain needs rounds and
-steps per worker, and past K=4 it does not have either.
+Budget B is the axis the records never had, and it is the axis that must be
+read with care. The tax falls to K=4 and then reverses at K=8, where eight
+workers are worse than one machine.
+
+That reversal is a BUDGET ARTEFACT, not a composition limit, and three
+measurements on this same pool say so.
+
+| reading | K=1 | K=2 | K=4 | K=8 | K=8 minus K=4 |
+|---|---|---|---|---|---|
+| wall-clock, 1952 steps/worker | 2.69082 | 2.46130 | 2.37462 | 2.32845 | -0.04617 |
+| wall-clock, 488 steps/worker | - | - | 2.76499 | 2.71575 | -0.04924 |
+| recorded pool, 1952 steps/worker | 2.49638 | - | 2.33183 | 2.32762 | -0.00421 |
+
+At fixed compute, the number of rounds is 7808/(K*tau), so K=8 receives only
+976 steps per worker against the 1952 of K=4. It gets half the training and
+half the rounds. Held at equal steps per worker, K=8 is the best arm measured,
+on this pool and on the recorded one.
+
+So the sentence the record should carry is the one in docs/sync_composition.md
+and job 324 together: the recorded curve is already flat from K=4 to K=8, and
+what a fixed-compute budget measures is a budget effect, not composition.
 
 No speedup is reported here. The equivalent-token conversion uses the scale law
 measured on the OLD pool, and applying it to a new pool is exactly the

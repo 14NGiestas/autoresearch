@@ -14,7 +14,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 DIRS=("$@")
 [ ${#DIRS[@]} -eq 0 ] && DIRS=("/tmp/mix/init3m")
 
-B=${ARCH_CHECK_BUILD:-/tmp/arch_check_build}
+B=${ARCH_CHECK_BUILD:-$HOME/.cache/autoresearch/build/arch_check}
 if [ ! -x "$(ls "$B"/*/app/arch_id 2>/dev/null | tail -1 || true)" ]; then
   echo "[arch_check] build em $B"
   nix develop "${NIX_SHELL:-.#cpu-only}" --command bash -c \

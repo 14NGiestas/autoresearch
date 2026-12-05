@@ -2,11 +2,13 @@
 # bin/repl_now.sh — Interactive REPL on the newest complete training checkpoint.
 set -euo pipefail
 
-# --- CONFIGURAÇÕES PADRÃO (Customizáveis via variáveis de ambiente) ---
-DEFAULT_OUT="/tmp/w_m25a"
-[ -d "/tmp/w_fortran" ] && DEFAULT_OUT="/tmp/w_fortran"
-OUT="${1:-$DEFAULT_OUT}"
-[ $# -gt 0 ] && shift # Remove o OUT dos argumentos se ele foi passado
+# --- CHECKPOINT ---
+# OUT e' obrigatorio: diretorio de checkpoint (com step_* ou best, ou arch.txt,
+# ou model.safetensors) ou um arquivo .safetensors direto. O default ficou em
+# /tmp ate' 2026-10, quando /tmp passou a ser tratado como ephemeral.
+[ $# -ge 1 ] || { echo "uso: bin/repl_now.sh <OUT> [...]" >&2; exit 2; }
+OUT="$1"
+shift # Remove o OUT dos argumentos se ele foi passado
 
 # Hiperparâmetros de Amostragem Padrão (Suaves, para evitar loops sem quebrar a sintaxe)
 REPL_N="${REPL_N:-128}"

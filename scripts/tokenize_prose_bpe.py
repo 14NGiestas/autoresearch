@@ -5,7 +5,7 @@
 # ///
 """tokenize_prose_bpe.py — P2 passo 1: a mesma prosa, no espaço BPE.
 
-Re-tokeniza os rows byte-level de /tmp/prose/prose_all.txt para o espaço BPE (o
+Re-tokeniza os rows byte-level de ~/.cache/autoresearch/prose/prose_all.txt para o espaço BPE (o
 mesmo das fases 1-4 e do tokdiff contra tiktoken), preservando:
 
   - a ORDEM e o split: as linhas de treino continuam antes das de validação, então
@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from eval_driver import load_enc  # noqa: E402
 
 BOS = 8188  # mesma convenção das fases 1-4 (e do tokenize_corpus.py)
-SRC = "/tmp/prose/prose_all.txt"
+SRC = os.path.expanduser("~/.cache/autoresearch/prose/prose_all.txt")
 NVAL_ROWS = 4950  # as últimas linhas do arquivo são os livros held-out
 N_TRAIN = 59385
 
@@ -73,8 +73,8 @@ def decode_bytes_ids(ids):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=SRC)
-    ap.add_argument("--out", default="/tmp/prose/prose_bpe_all.txt")
-    ap.add_argument("--val-out", default="/tmp/prose/prose_bpe_val.txt")
+    ap.add_argument("--out", default=os.path.expanduser("~/.cache/autoresearch/prose/prose_bpe_all.txt"))
+    ap.add_argument("--val-out", default=os.path.expanduser("~/.cache/autoresearch/prose/prose_bpe_val.txt"))
     ap.add_argument("--limit", type=int, default=0)
     args = ap.parse_args()
 

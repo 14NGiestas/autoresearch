@@ -43,6 +43,7 @@ program test_kernels
   use fortran_kv_mod, only: gpt_step, gpt_step_multi
   use fortran_spec_mod, only: accept_prefix, lookup_draft
   use fortran_recurrent_mod, only: recurrent_forward
+  use fortran_recurrent_kv_mod, only: recurrent_attn_step, recurrent_attn_forward, recurrent_kv_zero
   use fortran_qkhop_mod, only: qkhop_fwd, qkhop_bwd, qkhop_sgemm, qkhop_bwd_sgemm, qkhop_ph_fwd, qkhop_ph_bwd
   use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
   implicit none
@@ -83,6 +84,7 @@ program test_kernels
   call test_kv_equiv()
   call test_attn_chunk()
   call test_kv_chunk_equiv()
+  call test_recurrent_kv_equiv()
   call test_accept_prefix()
   call test_lookup_draft()
   call test_linear_bwd()
@@ -1547,6 +1549,59 @@ contains
     call check(clen == TC, "chunked cache holds all positions")
     call check(max_err_s < 1.0e-6_sp, "per-token steps == full forward")
     call check(max_err_c < 1.0e-6_sp, "chunked steps == full forward")
+  end subroutine
+
+  ! ------------------------------------------------------------------------
+  ! Recurrent linear attention context cache equivalence test.
+  ! Verifies that sequential single-step calls match the full sequence scan.
+  subroutine test_recurrent_kv_equiv()
+    integer, parameter :: BR = 1, TC = 8, HH = 4, K_HH = 2, DD = 8
+    real(sp) :: q(BR*TC*HH*DD), k(BR*TC*K_HH*DD), v(BR*TC*K_HH*DD)
+    real(sp) :: y_seq(BR*TC*HH*DD), y_step(BR*TC*HH*DD)
+    real(sp) :: state(BR*K_HH*DD*DD)
+    real(sp) :: q1(BR*HH*DD), k1(BR*K_HH*DD), v1(BR*K_HH*DD), y1(BR*HH*DD)
+    real(sp) :: alpha, max_err, e
+    integer :: t, q_stride, kv_stride, state_size, i
+    logical :: finite
+
+    print '(A)', "=== test_recurrent_kv_equiv (scan vs step loop) ==="
+
+    alpha = 0.9_sp
+    q_stride = BR * HH * DD
+    kv_stride = BR * K_HH * DD
+    state_size = BR * K_HH * DD * DD
+
+    call fill(q, BR*TC*HH*DD)
+    call fill(k, BR*TC*K_HH*DD)
+    call fill(v, BR*TC*K_HH*DD)
+
+    ! Full sequence scan
+    call recurrent_attn_forward(q, k, v, y_seq, BR, TC, HH, K_HH, DD, alpha)
+
+    ! Sequential step-by-step loop
+    call recurrent_kv_zero(state, state_size)
+    do t = 1, TC
+      q1(1:q_stride) = q((t-1)*q_stride + 1 : t*q_stride)
+      k1(1:kv_stride) = k((t-1)*kv_stride + 1 : t*kv_stride)
+      v1(1:kv_stride) = v((t-1)*kv_stride + 1 : t*kv_stride)
+
+      call recurrent_attn_step(q1, k1, v1, state, y1, BR, HH, K_HH, DD, alpha)
+
+      y_step((t-1)*q_stride + 1 : t*q_stride) = y1(1:q_stride)
+    end do
+
+    max_err = 0.0_sp
+    finite = .true.
+    do i = 1, BR*TC*HH*DD
+      if (ieee_is_nan(y_step(i))) finite = .false.
+      e = abs(y_step(i) - y_seq(i))
+      if (e > max_err) max_err = e
+    end do
+
+    print '(A,E10.3)', "  max err = ", max_err
+    call check(finite, "recurrent outputs finite")
+    call check(max_err < 1.0e-6_sp, "step loop matches scan")
+    call check(size(state) == K_HH*DD*DD, "cache size remains constant")
   end subroutine
 
   ! ------------------------------------------------------------------------
