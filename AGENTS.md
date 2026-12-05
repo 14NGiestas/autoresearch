@@ -36,11 +36,13 @@ A arch é um `#define` de compilação (`ARCH_*`), nunca um valor editado no fon
   `--flag -D...`.
 - A identidade da arch é `arch.txt` + `arch_id`, gravada no build dir. O nome da
   pasta é convenção, não contrato.
-- `src/build/` é a árvore default local (arch canônica, sem macros ARCH_*). Serve
-  para `fortran-fpm test` e `bin/repl_now.sh`. **Não é usada por jobs.**
-- Legado: as pastas `src/build/arch_*` (d96/d216/d360) foram mantidas por
-  proveniência. Para reconstruir ou atualizar, use `bin/build_arch` com um build
-  dir novo em `~/.cache/autoresearch/build/`.
+- `src/build/` é a única árvore de build default (gitignored, disposable):
+  a arch canônica, sem macros ARCH_*. Serve para `fortran-fpm test` e
+  `bin/repl_now.sh`, **não é usada por jobs**. Se algo estiver stale ou errado,
+  apague e reconstrua — é o caminho normal, não exceção.
+- As pastas `src/build/arch_*` (d96/d216/d360) foram removidas em 2026-12-05:
+  nenhuma task aberta nem o registro HEP as citam. Arches de hoje usam
+  `bin/build_arch` com build dirs dedicados em `~/.cache/autoresearch/build/`.
 - `bin/job_env --build-dir DIR` é o caminho de jobs: preflight, hash da fonte,
   build, `job_env.sh` com `TRAIN_RUN`, `EVAL_BPB`, `SRC_HASH`. Recusa `src/build/`.
 - `bin/arch_check.sh` verifica a concordância Fortran vs Python da identidade.
